@@ -75,7 +75,8 @@ jobs:
 
   mac:
     name: macOS (universal)
-    runs-on: macos-latest
+    # Intel Mac: Apple Silicon runners are often full; still builds universal (arm64 + x86_64)
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
