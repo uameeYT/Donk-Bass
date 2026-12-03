@@ -1,4 +1,10 @@
-# Donk Bass
+<p align="center">
+  <img src="banner.png" alt="Donk Bass" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://ko-fi.com/uameeyt"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support me on Ko-fi"></a>
+</p>
 
 A free FM synth for hardbass, UK bounce and donk off-beat basses. By **uamee**.
 
