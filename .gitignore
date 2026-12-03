@@ -1,0 +1,12 @@
+# build output (run build.bat to make it)
+build/
+out/
+
+# local backups
+_backup_*/
+
+# editor / IDE leftovers
+.vs/
+.vscode/
+*.user
+*.suo
