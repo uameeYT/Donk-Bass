@@ -9,21 +9,35 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # JUCE is already installed - no FetchContent / git.
+# (The GitHub Mac/Linux builds pass their own -DJUCE_DIR=... so this path is only used on your PC.)
 set(JUCE_DIR "C:/We vibe coders now/JUCE" CACHE PATH "Path to your JUCE folder")
+
+# Formats per platform: Windows = VST3 (copied into Program Files), Mac = VST3 + AU, Linux = VST3 + LV2
+if(APPLE)
+    set(DONK_FORMATS VST3 AU)
+    set(DONK_COPY FALSE)
+elseif(UNIX)
+    set(DONK_FORMATS VST3 LV2)
+    set(DONK_COPY FALSE)
+else()
+    set(DONK_FORMATS VST3)
+    set(DONK_COPY TRUE)
+endif()
 add_subdirectory("${JUCE_DIR}" JUCE)
 
 juce_add_plugin(DonkBass
     COMPANY_NAME                "Squatvia"
     PLUGIN_MANUFACTURER_CODE    Sqtv
     PLUGIN_CODE                 Dbs1
-    FORMATS                     VST3
+    FORMATS                     ${DONK_FORMATS}
+    LV2URI                      "https://github.com/uameeYT/donk-bass"
     PRODUCT_NAME                "Donk Bass"
     VST3_CATEGORIES             Instrument Synth
     IS_SYNTH                    TRUE
     NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           FALSE
     IS_MIDI_EFFECT              FALSE
-    COPY_PLUGIN_AFTER_BUILD     TRUE
+    COPY_PLUGIN_AFTER_BUILD     ${DONK_COPY}
     VST3_COPY_DIR               "C:/Program Files/Common Files/VST3")
 
 # Credit logo is embedded in the plugin (BinaryData.h). The title and the plague doctor are drawn in code.
