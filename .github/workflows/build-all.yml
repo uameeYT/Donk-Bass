@@ -1,0 +1,168 @@
+# Builds Donk Bass for Windows (VST3, x64), Mac (VST3 + AU, universal, free/unsigned)
+# and Linux (VST3 + LV2, x64).
+#
+# - Every push to main: builds all three, zips appear under Actions > (the run) > Artifacts.
+# - Publishing a release on GitHub: also attaches the zips to that release.
+# - Actions > "Build Windows + Mac + Linux" > Run workflow: run it by hand; type a tag (e.g. v1.0.0)
+#   to attach the zips to a release that already exists.
+
+name: Build Windows + Mac + Linux
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Attach the zips to this existing release tag (e.g. v1.0.0). Leave empty to just build."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  # JUCE version to build with. Set this to the same version as the JUCE on your PC
+  # (a tag like 8.0.12). "master" = the newest stable JUCE.
+  JUCE_REF: master
+  VERSION: ${{ github.event.release.tag_name || github.event.inputs.release_tag || 'dev' }}
+  UPLOAD_TAG: ${{ github.event.release.tag_name || github.event.inputs.release_tag }}
+
+jobs:
+  windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get JUCE
+        run: git clone --depth 1 --branch "$JUCE_REF" https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/JUCE"
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -A x64
+          -DJUCE_DIR="$(cygpath -m "$RUNNER_TEMP/JUCE")"
+          -DDONK_INSTALL=OFF
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Zip
+        run: |
+          OUT="build/DonkBass_artefacts/Release"
+          PKG="DonkBass-$VERSION-win64"
+          mkdir -p "$PKG"
+          cp -R "$OUT/VST3/Donk Bass.vst3" "$PKG/"
+          cp Release/README.txt "$PKG/README.txt" 2>/dev/null || true
+          7z a -tzip "$PKG.zip" "$PKG" > /dev/null
+          echo "ZIP=$PKG.zip" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DonkBass-win64
+          path: ${{ env.ZIP }}
+
+      - name: Attach to release
+        if: env.UPLOAD_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$UPLOAD_TAG" "$ZIP" --clobber
+
+  mac:
+    name: macOS (universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get JUCE
+        run: git clone --depth 1 --branch "$JUCE_REF" https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/JUCE"
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Xcode
+          -DJUCE_DIR="$RUNNER_TEMP/JUCE"
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+
+      - name: Build
+        run: cmake --build build --config Release -- -quiet
+
+      - name: Ad-hoc sign and zip
+        run: |
+          OUT="build/DonkBass_artefacts/Release"
+          PKG="DonkBass-$VERSION-mac"
+          mkdir -p "$PKG"
+          cp -R "$OUT/VST3/Donk Bass.vst3" "$PKG/"
+          cp -R "$OUT/AU/Donk Bass.component" "$PKG/"
+          codesign --force --deep --sign - "$PKG/Donk Bass.vst3"
+          codesign --force --deep --sign - "$PKG/Donk Bass.component"
+          cp Release/README.txt "$PKG/README.txt" 2>/dev/null || true
+          ditto -c -k --keepParent "$PKG" "$PKG.zip"
+          echo "ZIP=$PKG.zip" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DonkBass-mac
+          path: ${{ env.ZIP }}
+
+      - name: Attach to release
+        if: env.UPLOAD_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$UPLOAD_TAG" "$ZIP" --clobber
+
+  linux:
+    name: Linux (x64)
+    # 22.04 = older system libraries, so the plugin runs on more distros
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install JUCE dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libjack-jackd2-dev ladspa-sdk \
+            libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev \
+            libglu1-mesa-dev mesa-common-dev ninja-build
+
+      - name: Get JUCE
+        run: git clone --depth 1 --branch "$JUCE_REF" https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/JUCE"
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DJUCE_DIR="$RUNNER_TEMP/JUCE"
+          -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Zip
+        run: |
+          OUT="build/DonkBass_artefacts/Release"
+          PKG="DonkBass-$VERSION-linux-x64"
+          mkdir -p "$PKG"
+          cp -R "$OUT/VST3/Donk Bass.vst3" "$PKG/"
+          cp -R "$OUT/LV2/Donk Bass.lv2" "$PKG/"
+          cp Release/README.txt "$PKG/README.txt" 2>/dev/null || true
+          zip -r -q "$PKG.zip" "$PKG"
+          echo "ZIP=$PKG.zip" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DonkBass-linux-x64
+          path: ${{ env.ZIP }}
+
+      - name: Attach to release
+        if: env.UPLOAD_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$UPLOAD_TAG" "$ZIP" --clobber
