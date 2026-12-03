@@ -9,10 +9,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # JUCE is already installed - no FetchContent / git.
-# (The GitHub Mac/Linux builds pass their own -DJUCE_DIR=... so this path is only used on your PC.)
+# (The GitHub builds pass their own -DJUCE_DIR=... so this path is only used on your PC.)
 set(JUCE_DIR "C:/We vibe coders now/JUCE" CACHE PATH "Path to your JUCE folder")
 
-# Formats per platform: Windows = VST3 (copied into Program Files), Mac = VST3 + AU, Linux = VST3 + LV2
+# Formats per platform: Windows = VST3 (copied into Program Files unless DONK_INSTALL=OFF), Mac = VST3 + AU, Linux = VST3 + LV2
 if(APPLE)
     set(DONK_FORMATS VST3 AU)
     set(DONK_COPY FALSE)
@@ -21,7 +21,9 @@ elseif(UNIX)
     set(DONK_COPY FALSE)
 else()
     set(DONK_FORMATS VST3)
-    set(DONK_COPY TRUE)
+    # build.bat installs into Program Files; the GitHub build passes -DDONK_INSTALL=OFF
+    option(DONK_INSTALL "Copy the built plugin into C:/Program Files/Common Files/VST3" ON)
+    set(DONK_COPY ${DONK_INSTALL})
 endif()
 add_subdirectory("${JUCE_DIR}" JUCE)
 
