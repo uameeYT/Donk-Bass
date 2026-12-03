@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<STATE octVer="2" octComp="0" presetName="CLASSIC" fxChain="03647">
+  <PARAM id="car_a" value="0.0"/>
+  <PARAM id="car_ca" value="0.0"/>
+  <PARAM id="car_cd" value="0.75"/>
+  <PARAM id="car_cr" value="0.0"/>
+  <PARAM id="car_d" value="159.9000091552734"/>
+  <PARAM id="car_fb" value="0.0"/>
+  <PARAM id="car_fine" value="0.0"/>
+  <PARAM id="car_r" value="18.0"/>
+  <PARAM id="car_ratio" value="0.0"/>
+  <PARAM id="car_s" value="0.0"/>
+  <PARAM id="car_wave" value="1.0"/>
+  <PARAM id="ch_depth" value="50.0"/>
+  <PARAM id="ch_mix" value="15.0"/>
+  <PARAM id="ch_on" value="1.0"/>
+  <PARAM id="ch_rate" value="0.800000011920929"/>
+  <PARAM id="click" value="59.0"/>
+  <PARAM id="click_route" value="1.0"/>
+  <PARAM id="clip" value="25.0"/>
+  <PARAM id="clip_on" value="1.0"/>
+  <PARAM id="comp_atk" value="24.60000038146973"/>
+  <PARAM id="comp_mix" value="79.0"/>
+  <PARAM id="comp_on" value="1.0"/>
+  <PARAM id="comp_ratio" value="2.5"/>
+  <PARAM id="comp_rel" value="133.0"/>
+  <PARAM id="comp_thr" value="-13.79999923706055"/>
+  <PARAM id="dly_div" value="5.0"/>
+  <PARAM id="dly_fb" value="35.0"/>
+  <PARAM id="dly_mix" value="15.0"/>
+  <PARAM id="dly_on" value="1.0"/>
+  <PARAM id="dly_tone" value="20.0"/>
+  <PARAM id="donk" value="95.0"/>
+  <PARAM id="drv_amt" value="40.0"/>
+  <PARAM id="drv_mix" value="98.0"/>
+  <PARAM id="drv_on" value="0.0"/>
+  <PARAM id="drv_tone" value="58.0"/>
+  <PARAM id="drv_type" value="2.0"/>
+  <PARAM id="env_sync" value="0.0"/>
+  <PARAM id="eq_high" value="4.600000381469727"/>
+  <PARAM id="eq_low" value="0.0"/>
+  <PARAM id="eq_lowcut" value="20.0"/>
+  <PARAM id="eq_mid" value="-3.300000190734863"/>
+  <PARAM id="eq_midhz" value="575.0"/>
+  <PARAM id="eq_on" value="1.0"/>
+  <PARAM id="flt_cut" value="20000.0"/>
+  <PARAM id="flt_dec" value="300.0"/>
+  <PARAM id="flt_env" value="0.0"/>
+  <PARAM id="flt_res" value="0.0"/>
+  <PARAM id="glide" value="0.0"/>
+  <PARAM id="haas" value="0.0"/>
+  <PARAM id="haas_ms" value="12.90000057220459"/>
+  <PARAM id="key_scale" value="0.0"/>
+  <PARAM id="legato" value="0.0"/>
+  <PARAM id="m1_a" value="0.0"/>
+  <PARAM id="m1_ca" value="0.0"/>
+  <PARAM id="m1_cd" value="0.25"/>
+  <PARAM id="m1_cr" value="0.0"/>
+  <PARAM id="m1_d" value="129.0"/>
+  <PARAM id="m1_fb" value="0.0"/>
+  <PARAM id="m1_fine" value="0.0"/>
+  <PARAM id="m1_r" value="31.80000114440918"/>
+  <PARAM id="m1_ratio" value="4.0"/>
+  <PARAM id="m1_s" value="0.0"/>
+  <PARAM id="m1_wave" value="1.0"/>
+  <PARAM id="m2_a" value="0.0"/>
+  <PARAM id="m2_ca" value="0.0"/>
+  <PARAM id="m2_cd" value="0.0"/>
+  <PARAM id="m2_cr" value="0.0"/>
+  <PARAM id="m2_d" value="113.8000030517578"/>
+  <PARAM id="m2_fb" value="0.0"/>
+  <PARAM id="m2_fine" value="0.0"/>
+  <PARAM id="m2_r" value="20.0"/>
+  <PARAM id="m2_ratio" value="4.0"/>
+  <PARAM id="m2_s" value="0.0"/>
+  <PARAM id="m2_wave" value="1.0"/>
+  <PARAM id="m3_a" value="0.0"/>
+  <PARAM id="m3_ca" value="0.0"/>
+  <PARAM id="m3_cd" value="0.0"/>
+  <PARAM id="m3_cr" value="0.0"/>
+  <PARAM id="m3_d" value="24.39999961853027"/>
+  <PARAM id="m3_fb" value="22.0"/>
+  <PARAM id="m3_fine" value="0.0"/>
+  <PARAM id="m3_r" value="10.0"/>
+  <PARAM id="m3_ratio" value="38.0"/>
+  <PARAM id="m3_s" value="0.0"/>
+  <PARAM id="m3_wave" value="0.0"/>
+  <PARAM id="octave" value="4.0"/>
+  <PARAM id="output" value="0.0"/>
+  <PARAM id="pitch_amt" value="0.0"/>
+  <PARAM id="pitch_time" value="28.39999961853027"/>
+  <PARAM id="reverb" value="15.0"/>
+  <PARAM id="rv_damp" value="40.0"/>
+  <PARAM id="rv_on" value="1.0"/>
+  <PARAM id="rv_pre" value="10.0"/>
+  <PARAM id="rv_size" value="40.0"/>
+  <PARAM id="sub_level" value="75.0"/>
+  <PARAM id="sub_on" value="0.0"/>
+  <PARAM id="tone" value="18.0"/>
+  <PARAM id="vel_bright" value="0.0"/>
+  <PARAM id="width" value="34.0"/>
+  <PARAM id="width_on" value="0.0"/>
+  <PARAM id="bc_bits"/>
+  <PARAM id="bc_mix"/>
+  <PARAM id="bc_on"/>
+  <PARAM id="bc_rate"/>
+  <PARAM id="car_phase"/>
+  <PARAM id="click_fixed"/>
+  <PARAM id="comp_mode"/>
+  <PARAM id="dly_duck" value="50.0"/>
+  <PARAM id="dly_mode" value="1.0"/>
+  <PARAM id="fl_depth"/>
+  <PARAM id="fl_fb"/>
+  <PARAM id="fl_mix"/>
+  <PARAM id="fl_on"/>
+  <PARAM id="fl_rate"/>
+  <PARAM id="fs_hz"/>
+  <PARAM id="fs_mix"/>
+  <PARAM id="fs_mode"/>
+  <PARAM id="fs_on"/>
+  <PARAM id="fx_on" value="1.0"/>
+  <PARAM id="lfo_cut"/>
+  <PARAM id="lfo_div" value="2.0"/>
+  <PARAM id="lfo_tone" value="0.0"/>
+  <PARAM id="lfo_vib" value="0.0"/>
+  <PARAM id="m1_phase"/>
+  <PARAM id="m1_soft" value="0.0"/>
+  <PARAM id="m2_phase"/>
+  <PARAM id="m2_soft"/>
+  <PARAM id="m3_phase"/>
+  <PARAM id="m3_soft"/>
+  <PARAM id="noise_colour"/>
+  <PARAM id="noise_follow"/>
+  <PARAM id="noise_level"/>
+  <PARAM id="ott_depth"/>
+  <PARAM id="ott_down"/>
+  <PARAM id="ott_high"/>
+  <PARAM id="ott_low"/>
+  <PARAM id="ott_mid"/>
+  <PARAM id="ott_out"/>
+  <PARAM id="ott_time"/>
+  <PARAM id="ott_up"/>
+  <PARAM id="ph_depth"/>
+  <PARAM id="ph_fb"/>
+  <PARAM id="ph_mix"/>
+  <PARAM id="ph_on"/>
+  <PARAM id="ph_rate"/>
+  <PARAM id="rv_decay" value="0.7299999594688416"/>
+  <PARAM id="rv_duck" value="50.0"/>
+  <PARAM id="rv_lowcut" value="120.0"/>
+  <PARAM id="rv_mode" value="2.0"/>
+  <PARAM id="tame"/>
+  <PARAM id="tone_route" value="0.0"/>
+  <PARAM id="tr_attack" value="0.0"/>
+  <PARAM id="tr_on" value="0.0"/>
+  <PARAM id="tr_sustain" value="0.0"/>
+  <PARAM id="weirdness"/>
+  <PARAM id="uni_detune"/>
+  <PARAM id="uni_on"/>
+  <PARAM id="uni_spread"/>
+</STATE>
