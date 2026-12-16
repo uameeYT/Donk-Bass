@@ -10,6 +10,8 @@ A free FM synth for hardbass, UK bounce and donk off-beat basses. By **uamee**.
 
 Hit NEW DONK until something slaps, tweak it, drag it into your project as a WAV. That's the idea.
 
+**Download v0.9.1:** [Windows](https://github.com/uameeYT/Donk-Bass/releases/download/v0.9.1/DonkBass-v0.9.1-win64.zip) · [Mac](https://github.com/uameeYT/Donk-Bass/releases/download/v0.9.1/DonkBass-v0.9.1-mac.zip) · [Linux](https://github.com/uameeYT/Donk-Bass/releases/download/v0.9.1/DonkBass-v0.9.1-linux-x64.zip)
+
 - 4 operators: BASE + BODY, TONE and CLICK, with the classic 81FM waves plus extra shapes
 - Routing editor: patch the operators however you want, or pick one of the 8 classic algorithms
 - NEW DONK / MORPH DONK: random donks in CLASSIC, MODERN or HEAVY style, always tuned and level matched
@@ -32,7 +34,15 @@ The Mac and Linux versions are built automatically and I don't have those machin
 
 ## Download
 
-Get the zip for your system from **[Releases](../../releases)**.
+Latest version: **v0.9.1**
+
+| System | Download |
+|---|---|
+| Windows (VST3) | [DonkBass-v0.9.1-win64.zip](https://github.com/uameeYT/Donk-Bass/releases/download/v0.9.1/DonkBass-v0.9.1-win64.zip) |
+| Mac (VST3 + AU) | [DonkBass-v0.9.1-mac.zip](https://github.com/uameeYT/Donk-Bass/releases/download/v0.9.1/DonkBass-v0.9.1-mac.zip) |
+| Linux (VST3 + LV2) | [DonkBass-v0.9.1-linux-x64.zip](https://github.com/uameeYT/Donk-Bass/releases/download/v0.9.1/DonkBass-v0.9.1-linux-x64.zip) |
+
+Older versions are on the [Releases](../../releases) page.
 
 ## Install
 
