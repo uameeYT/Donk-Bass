@@ -29,6 +29,10 @@ namespace
         pFsOn, pFsMode, pFsHz, pFsMix,
         pNoiseLevel, pNoiseColour, pNoiseFollow,
         pUniOn, pUniDetune, pUniSpread,
+        pAlgorithm, pFltMode, pPitchCurve, pPitchBounce, pRouting,
+        pCombOn, pCombTune, pCombFb, pCombDamp, pCombMix,
+        pShpOn, pShpType, pShpDrive, pShpMix,
+        pWidthLo,
         kNumP
     };
     const char* const kIds[kNumP] =
@@ -53,7 +57,11 @@ namespace
         "tr_on", "tr_attack", "tr_sustain",
         "fs_on", "fs_mode", "fs_hz", "fs_mix",
         "noise_level", "noise_colour", "noise_follow",
-        "uni_on", "uni_detune", "uni_spread"
+        "uni_on", "uni_detune", "uni_spread",
+        "algorithm", "flt_mode", "pitch_curve", "pitch_bounce", "routing",
+        "comb_on", "comb_tune", "comb_fb", "comb_damp", "comb_mix",
+        "shp_on", "shp_type", "shp_drive", "shp_mix",
+        "width_lo"
     };
     // LFO / filter-LFO note lengths (beats): 1/1 1/2 1/4 1/8 1/16 1/4T 1/8T 1/4. 1/8.
     constexpr float kLfoDivBeats[9] = { 4.0f, 2.0f, 1.0f, 0.5f, 0.25f, 2.0f / 3.0f, 1.0f / 3.0f, 1.5f, 0.75f };
@@ -62,9 +70,9 @@ namespace
 
 const char* const DonkBassProcessor::kStyleNames[3] = { "CLASSIC", "MODERN", "HEAVY" };
 
-const char* const DonkBassProcessor::kDelayModeNames[3] = { "STEREO", "PING PONG", "MONO" };
-const char* const DonkBassProcessor::kVerbModeNames[3]  = { "ROOM", "PLATE", "HALL" };
-const char* const DonkBassProcessor::kDriveTypeNames[7] = { "SOFT", "TUBE", "DRIVE", "FOLD", "DIODE", "FUZZ", "DESTROY" };
+const char* const DonkBassProcessor::kDelayModeNames[5] = { "STEREO", "PING PONG", "MONO", "SLAPBACK", "SMEAR" };
+const char* const DonkBassProcessor::kVerbModeNames[5]  = { "ROOM", "PLATE", "HALL", "SPRING", "GATED" };
+const char* const DonkBassProcessor::kDriveTypeNames[10] = { "SOFT", "TUBE", "DRIVE", "FOLD", "DIODE", "FUZZ", "DESTROY", "RECTIFY", "TAPE", "BITFOLD" };
 
 const char* const DonkBassProcessor::kDelayDivNames[10] = { "1/32", "1/16T", "1/16", "1/8T", "1/16.", "1/8", "1/4T", "1/8.", "1/4", "1/2" };
 
@@ -190,7 +198,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DonkBassProcessor::createLay
     addB ("fx_on",      "FX On",          true);
     addB ("drv_on", "Drive On", false);
     addF ("drv_amt",  "Drive Amount", { 0.0f, 100.0f, 1.0f }, 40.0f, attr (pctText, fromTxt));
-    addC ("drv_type", "Drive Type", StringArray (kDriveTypeNames, 7), 0);
+    addC ("drv_type", "Drive Type", StringArray (kDriveTypeNames, 10), 0);
     addF ("drv_tone", "Drive Tone",   { 0.0f, 100.0f, 1.0f }, 100.0f, attr (pctText, fromTxt));
     addF ("drv_mix",  "Drive Mix",    { 0.0f, 100.0f, 1.0f }, 100.0f, attr (pctText, fromTxt));
     addB ("ch_on", "Chorus On", false);
@@ -202,19 +210,20 @@ juce::AudioProcessorValueTreeState::ParameterLayout DonkBassProcessor::createLay
     addF ("dly_fb",   "Delay Feedback", { 0.0f, 95.0f, 1.0f }, 35.0f, attr (pctText, fromTxt));
     addF ("dly_tone", "Delay Tone",     { 0.0f, 100.0f, 1.0f }, 60.0f, attr (pctText, fromTxt));
     addF ("dly_mix",  "Delay Mix",      { 0.0f, 100.0f, 1.0f }, 30.0f, attr (pctText, fromTxt));
-    addC ("dly_mode", "Delay Mode",     StringArray (kDelayModeNames, 3), 1);
+    addC ("dly_mode", "Delay Mode",     StringArray (kDelayModeNames, 5), 1);
     addF ("dly_duck", "Delay Ducking",  { 0.0f, 100.0f, 1.0f }, 0.0f, attr (pctText, fromTxt));
 
     addB ("width_on", "Width On", false);
     addF ("width",   "Width",            { 0.0f, 100.0f, 1.0f }, 50.0f, attr (pctText, fromTxt));
     addF ("haas",    "Haas Amount",      { 0.0f, 100.0f, 1.0f }, 0.0f, attr (pctText, fromTxt));
     addF ("haas_ms", "Haas Time",        { 1.0f, 30.0f, 0.1f }, 12.0f, attr (msText, fromTxt));
+    addF ("width_lo", "Width Mono Below", skewed (60.0f, 300.0f, 1.0f, 150.0f), 150.0f, attr (hzText, hzFrom));   // 150 = as it always was
     addB ("rv_on", "Reverb On", false);
     addF ("reverb",  "Reverb Mix",       { 0.0f, 100.0f, 1.0f }, 25.0f, attr (pctText, fromTxt));
     addF ("rv_size", "Reverb Size",      { 0.0f, 100.0f, 1.0f }, 50.0f, attr (pctText, fromTxt));
     addF ("rv_damp", "Reverb Damp",      { 0.0f, 100.0f, 1.0f }, 40.0f, attr (pctText, fromTxt));
     addF ("rv_pre",  "Reverb Pre-Delay", { 0.0f, 100.0f, 0.1f }, 10.0f, attr (msText, fromTxt));
-    addC ("rv_mode", "Reverb Mode",      StringArray (kVerbModeNames, 3), 1);
+    addC ("rv_mode", "Reverb Mode",      StringArray (kVerbModeNames, 5), 1);
     addF ("rv_decay", "Reverb Decay",    skewed (0.2f, 10.0f, 0.01f, 1.5f), 1.2f,
           attr ([] (float v, int) { return String (v, v < 10.0f ? 2 : 1) + " s"; }, fromTxt));
     addF ("rv_lowcut", "Reverb Low Cut", skewed (20.0f, 1000.0f, 1.0f, 200.0f), 120.0f, attr (hzText, hzFrom));
@@ -285,6 +294,43 @@ juce::AudioProcessorValueTreeState::ParameterLayout DonkBassProcessor::createLay
     addB ("uni_on", "Unison On", false);
     addF ("uni_detune", "Unison Detune", { 0.0f, 100.0f, 1.0f }, 25.0f, attr (pctText, fromTxt));
     addF ("uni_spread", "Unison Spread", { 0.0f, 100.0f, 1.0f }, 60.0f, attr (pctText, fromTxt));
+
+    // ---- 2026-12: more sound shaping. Every default = how the plugin sounded before, so old presets are unchanged
+    // (anything a preset doesn't have is filled in with these defaults when it loads, see fillMissingParams).
+    {
+        StringArray shapeNames { "CLASSIC" };                                  // CLASSIC = the WAVE list as it always was
+        for (auto* n : donk::kShapeNames) shapeNames.add (n);
+        for (int op = 0; op < donk::kOps; ++op)
+        {
+            const String p = opPrefix (op), n = opNames[op];
+            addC (p + "shape", n + " Shape", shapeNames, 0);
+            addF (p + "fold",  n + " Fold", { 0.0f, 100.0f, 1.0f }, 0.0f, attr (pctText, fromTxt));
+            addB (p + "fixed", n + " Fixed Hz", false);
+            addF (p + "hz",    n + " Fixed Frequency", skewed (10.0f, 5000.0f, 0.1f, 440.0f), 440.0f, attr (hzText, hzFrom));
+        }
+    }
+    addC ("algorithm", "Algorithm", StringArray (donk::kAlgoNames, donk::kNumAlgos), 0);
+    addC ("flt_mode", "Filter Mode", StringArray (donk::kFltModeNames, 5), 0);
+    addF ("pitch_curve",  "Pitch Env Curve",  { -100.0f, 100.0f, 1.0f }, 0.0f, attr (bipText, fromTxt));
+    addF ("pitch_bounce", "Pitch Env Bounce", { 0.0f, 100.0f, 1.0f }, 0.0f, attr (pctText, fromTxt));
+    // ROUTING cables (the ALGORITHM editor). 0 = no cables drawn yet: ALGORITHM + TONE / CLICK route decide (older presets)
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { "routing", 1 }, "Routing", 0, donk::kRtMax, 0,
+                                                     AudioParameterIntAttributes().withAutomatable (false)));
+    // where the BODY / TONE / CLICK blocks sit on the ALGORITHM editor's grid (looks only, never the sound).
+    // 0 = the automatic layout (the TX81Z card's for ALG 1-8); else kLayoutOn + a 5-bit cell per block (see routing:: in the editor)
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { "rt_layout", 1 }, "Routing Layout", 0, (1 << 16) - 1, 0,
+                                                     AudioParameterIntAttributes().withAutomatable (false)));
+    // ---- COMB (FX)
+    addB ("comb_on", "Comb On", false);
+    addF ("comb_tune", "Comb Tune",     { -24.0f, 24.0f, 1.0f }, 0.0f, attr ([] (float v, int) { return (v > 0.0f ? "+" : "") + String (roundToInt (v)) + " st"; }, fromTxt));
+    addF ("comb_fb",   "Comb Feedback", { 0.0f, 95.0f, 1.0f }, 60.0f, attr (pctText, fromTxt));
+    addF ("comb_damp", "Comb Damp",     { 0.0f, 100.0f, 1.0f }, 30.0f, attr (pctText, fromTxt));
+    addF ("comb_mix",  "Comb Mix",      { 0.0f, 100.0f, 1.0f }, 40.0f, attr (pctText, fromTxt));
+    // ---- SHAPER (FX)
+    addB ("shp_on", "Shaper On", false);
+    addC ("shp_type",  "Shaper Type",  StringArray { "TUBE", "HARD CLIP", "FOLD", "RECTIFY" }, 0);
+    addF ("shp_drive", "Shaper Drive", { 0.0f, 100.0f, 1.0f }, 40.0f, attr (pctText, fromTxt));
+    addF ("shp_mix",   "Shaper Mix",   { 0.0f, 100.0f, 1.0f }, 100.0f, attr (pctText, fromTxt));
     return layout;
 }
 
@@ -302,6 +348,7 @@ DonkBassProcessor::DonkBassProcessor()
         o.wave = get ("wave"); o.ratio = get ("ratio"); o.fine = get ("fine"); o.fb = get ("fb");
         o.a = get ("a"); o.d = get ("d"); o.s = get ("s"); o.r = get ("r");
         o.ca = get ("ca"); o.cd = get ("cd"); o.cr = get ("cr");
+        o.shape = get ("shape"); o.fold = get ("fold"); o.fixed = get ("fixed"); o.hz = get ("hz");
         dispActive[op].store (false);
         dispStage[op].store (0);
         dispElapsed[op].store (0.0f);
@@ -368,6 +415,10 @@ void DonkBassProcessor::buildParams (donk::Params& p, donk::FxParams& f, double 
         e.ca = o.ca->load();
         e.cd = o.cd->load();
         e.cr = o.cr->load();
+        p.shape[op]   = (int) o.shape->load();
+        p.fold[op]    = o.fold->load() * 0.01f;
+        p.fixedHz[op] = o.fixed->load() > 0.5f;
+        p.hz[op]      = o.hz->load();
         dispScale[op].store (syncScale, std::memory_order_relaxed);
     }
     p.donk  = v (pDonk);
@@ -404,6 +455,11 @@ void DonkBassProcessor::buildParams (donk::Params& p, donk::FxParams& f, double 
     p.uniDetune   = v (pUniDetune) * 0.01f;
     p.uniSpread   = v (pUniSpread) * 0.01f;
     p.uniBlend    = 1.0f;
+    p.algorithm   = (int) v (pAlgorithm);
+    p.routing     = juce::jlimit (0, (int) donk::kRtMax, (int) std::lround (v (pRouting)));
+    p.fltMode     = (int) v (pFltMode);
+    p.pitchCurve  = v (pPitchCurve) * 0.01f;
+    p.pitchBounce = v (pPitchBounce) * 0.01f;
 
     // FX page: every module has ON; off = its amount fades to 0 (no clicks)
     f.eqOn = on (pEqOn); f.lowCut = v (pLowCut); f.lowDb = v (pLowDb); f.midHz = v (pMidHz); f.midDb = v (pMidDb); f.highDb = v (pHighDb);
@@ -422,6 +478,7 @@ void DonkBassProcessor::buildParams (donk::Params& p, donk::FxParams& f, double 
     f.width   = widthOn ? v (pWidth) * 0.01f : 0.0f;
     f.haasMix = widthOn ? v (pHaas) * 0.01f : 0.0f;
     f.haasMs  = v (pHaasMs);
+    f.monoHz  = v (pWidthLo);
     f.reverb  = on (pVerbOn) ? v (pVerb) * 0.01f : 0.0f;
     f.size    = v (pSize) * 0.01f;
     f.damp    = v (pDamp) * 0.01f;
@@ -429,7 +486,7 @@ void DonkBassProcessor::buildParams (donk::Params& p, donk::FxParams& f, double 
     f.verbMode = (int) v (pVerbMode); f.verbDecay = v (pVerbDecay); f.verbLowCut = v (pVerbLowCut); f.verbDuck = v (pVerbDuck) * 0.01f;
     {
         const auto packed = fxChainPacked.load (std::memory_order_relaxed);
-        f.chainLen = (int) ((packed >> 56) & 0xF);
+        f.chainLen = (int) ((packed >> 60) & 0xF);
         for (int k = 0; k < f.chainLen; ++k) f.chain[k] = (int) ((packed >> (4 * k)) & 0xF);
     }
     f.ottDepth = v (pOttDepth) * 0.01f; f.ottTime = v (pOttTime) * 0.01f; f.ottUp = v (pOttUp) * 0.01f; f.ottDown = v (pOttDown) * 0.01f;
@@ -440,6 +497,9 @@ void DonkBassProcessor::buildParams (donk::Params& p, donk::FxParams& f, double 
     f.bcOn = on (pBcOn); f.bcBits = v (pBcBits); f.bcRate = v (pBcRate); f.bcMix = v (pBcMix) * 0.01f;
     f.trOn = on (pTrOn); f.trAtk = v (pTrAtk) * 0.01f; f.trSus = v (pTrSus) * 0.01f;
     f.fsOn = on (pFsOn); f.fsMode = (int) v (pFsMode); f.fsHz = v (pFsHz); f.fsMix = v (pFsMix) * 0.01f;
+    f.combOn = on (pCombOn); f.combTune = v (pCombTune); f.combFb = v (pCombFb) * 0.01f; f.combDamp = v (pCombDamp) * 0.01f;
+    f.combMix = v (pCombMix) * 0.01f; f.combHz = combNoteHz.load (std::memory_order_relaxed);
+    f.shpOn = on (pShpOn); f.shpType = (int) v (pShpType); f.shpDrive = v (pShpDrive) * 0.01f; f.shpMix = v (pShpMix) * 0.01f;
     f.clip    = on (pClipOn) ? v (pClip) * 0.01f : 0.0f;
     f.outGain = juce::Decibels::decibelsToGain (v (pOut));
 }
@@ -516,7 +576,11 @@ void DonkBassProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         else if (m.isNoteOff())               synth.noteOff (m.getNoteNumber());
         else if (m.isPitchWheel())            synth.pitchBend ((float) (m.getPitchWheelValue() - 8192) / 8192.0f * 2.0f);
         else if (m.isAllNotesOff() || m.isAllSoundOff()) synth.allNotesOff();
-        if (synth.newNotes != notesBefore) fx.noteAt (t);      // TRANSIENT restarts with every note, like DRAG.wav
+        if (synth.newNotes != notesBefore)
+        {
+            fx.noteAt (t);                                     // TRANSIENT restarts with every note, like DRAG.wav
+            noteSerial.fetch_add (1, std::memory_order_relaxed);
+        }
     }
     if (numSamples > pos) synth.render (L + pos, R != nullptr ? R + pos : nullptr, numSamples - pos);
 
@@ -554,11 +618,12 @@ void DonkBassProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         const float l = L[i], r = R != nullptr ? R[i] : l;
         pkL = juce::jmax (pkL, std::abs (l));
         pkR = juce::jmax (pkR, std::abs (r));
-        scope[w] = 0.5f * (l + r);
+        scope[w].store (0.5f * (l + r), std::memory_order_relaxed);
         w = (w + 1) & (kScopeSize - 1);
     }
     scopeWrite.store (w, std::memory_order_release);
     scopeHz.store (synth.currentHz(), std::memory_order_relaxed);
+    if (const float nowHz = synth.currentHz(); nowHz > 0.0f) combNoteHz.store (nowHz, std::memory_order_relaxed);   // COMB tuning
     if (pkL > meterL.load (std::memory_order_relaxed)) meterL.store (pkL, std::memory_order_relaxed);
     if (pkR > meterR.load (std::memory_order_relaxed)) meterR.store (pkR, std::memory_order_relaxed);
 
@@ -748,7 +813,7 @@ bool DonkBassProcessor::savePreset (const juce::String& name, bool overwrite)
     auto file = presetFolder().getChildFile (clean + ".donkbass");
     if (file.existsAsFile() && ! overwrite) return false;
     auto state = apvts.copyState();
-    for (auto* prop : { "presetFile", "easyStyle", "lockFx", "lockAdv", "lockMore", "lockEasy", "uiZoom" })   // project-only: never in a preset
+    for (auto* prop : { "presetFile", "easyStyle", "rollCount", "taste", "uiSerious", "lockFx", "lockAdv", "lockMore", "lockEasy", "uiZoom" })   // project-only: never in a preset
         state.removeProperty (prop, nullptr);
     state.setProperty ("presetName", clean, nullptr);
     if (auto xml = state.createXml())
@@ -756,6 +821,7 @@ bool DonkBassProcessor::savePreset (const juce::String& name, bool overwrite)
         {
             currentPresetName = clean;
             currentPresetFile = file;
+            markPresetClean();
             return true;
         }
     return false;
@@ -771,14 +837,15 @@ bool DonkBassProcessor::applyPresetXml (const juce::XmlElement& xml, const juce:
 {
     if (! xml.hasTagName (apvts.state.getType())) return false;
     undo.beginNewTransaction ("Load preset");
-    auto tree = upgradeState (juce::ValueTree::fromXml (xml));
+    auto tree = fillMissingParams (upgradeState (juce::ValueTree::fromXml (xml)));
     tree.setProperty ("octComp", 0, nullptr);
-    for (auto* prop : { "presetFile", "easyStyle", "lockFx", "lockAdv", "lockMore", "lockEasy", "uiZoom" })   // older presets may carry these
+    for (auto* prop : { "presetFile", "easyStyle", "rollCount", "taste", "uiSerious", "lockFx", "lockAdv", "lockMore", "lockEasy", "uiZoom" })   // older presets may carry these
         tree.removeProperty (prop, nullptr);
     if (apvts.state.hasProperty ("uiZoom")) tree.setProperty ("uiZoom", apvts.state.getProperty ("uiZoom"), nullptr);   // the window keeps its size
     apvts.replaceState (tree);
     currentPresetName = name;
     currentPresetFile = file;
+    markPresetClean();
     return true;
 }
 
@@ -798,6 +865,26 @@ void DonkBassProcessor::applyPatch (int)
     apvts.state.setProperty ("autoGain", 0.0f, &undo);
     currentPresetName = "INIT";
     currentPresetFile = juce::File();
+    markPresetClean();
+}
+
+juce::ValueTree DonkBassProcessor::fillMissingParams (juce::ValueTree tree) const
+{
+    // A preset / song from before a parameter existed doesn't mention it. JUCE would then keep whatever value that
+    // knob has right now, so the old sound could change. Instead: every missing parameter is added at its default,
+    // which is always how the plugin sounded before that parameter was added.
+    if (! tree.isValid()) return tree;
+    for (auto* prm : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (prm))
+        {
+            const auto id = rp->getParameterID();
+            if (tree.getChildWithProperty ("id", id).isValid()) continue;
+            juce::ValueTree child ("PARAM");
+            child.setProperty ("id", id, nullptr);
+            child.setProperty ("value", rp->convertFrom0to1 (rp->getDefaultValue()), nullptr);
+            tree.appendChild (child, nullptr);
+        }
+    return tree;
 }
 
 juce::ValueTree DonkBassProcessor::upgradeState (juce::ValueTree tree)
@@ -825,7 +912,9 @@ float DonkBassProcessor::measureLoudnessDb (float* peakDbOut)
     f.outGain = 1.0f;
     f.makeup = 1.0f;
     f.limiter = false;
-    // the same offline synth + FX every time: prepare() reuses their buffers, so quick NEW DONKs allocate nothing
+    // a fresh offline synth + FX for every measurement: no LFO / modulation state carried over, so the same sound
+    // always measures the same (the old reuse could differ by ~3 dB). Message thread only; freed again after 5 s.
+    offSynth.reset(); offFx.reset();
     auto* s = &offlineSynth();
     auto* x = &offlineFx();
     s->setParams (p); s->prepare (kSr); s->setParams (p);
@@ -881,6 +970,7 @@ void DonkBassProcessor::setP (const juce::String& id, float value)
 {
     // locked pages during NEW DONK / MORPH: never touched at all (so nothing to undo or put back)
     if (! lockedIds.empty() && std::find (lockedIds.begin(), lockedIds.end(), id) != lockedIds.end()) return;
+    if (! std::isfinite (value)) { jassertfalse; return; }                // never let a NaN / inf into a parameter
     if (auto* prm = apvts.getParameter (id))
     {
         const float v = prm->convertTo0to1 (value);
@@ -905,6 +995,7 @@ float DonkBassProcessor::detectPitchHz (float& clarity)
     donk::Params p;
     donk::FxParams f;
     buildParams (p, f, bpm.load (std::memory_order_relaxed));
+    offSynth.reset();                                             // fresh: the same sound always measures the same
     p.subMode = 0;
     auto* s = &offlineSynth();
     s->setParams (p); s->prepare (kSr); s->setParams (p);
@@ -984,7 +1075,7 @@ void DonkBassProcessor::rollAdv (int style, int userIdx)
     setP ("m2_s", 0.0f);
     setP ("m3_s", 0.0f);
     // ADV tone shaping: CLASSIC stays 81FM-pure; MODERN / HEAVY sometimes round a wave, change the attack phase,
-    // fix the click pitch or route TONE into BASE. TAME is never touched (it's a safety switch).
+    // fix the click pitch or route TONE into BASE. (TAME + the cables are rolled below.)
     for (auto* id : { "m1_soft", "m2_soft", "m3_soft", "car_phase", "m1_phase", "m2_phase", "m3_phase", "click_fixed", "tone_route" })
         setP (id, 0.0f);
     if (style != 0)
@@ -994,6 +1085,35 @@ void DonkBassProcessor::rollAdv (int style, int userIdx)
         if (ch (0.3f))  setP ("m1_phase", pk ({ 1, 2, 3 }));
         if (ch (style == 1 ? 0.6f : 0.4f)) setP ("click_fixed", 1.0f);
         if (style == 1 && ch (0.25f)) setP ("tone_route", pk ({ 1, 2 }));
+    }
+    // 2026-12 shaping, by style: CLASSIC stays closest to the classic donk (81FM, sometimes a card ALGORITHM),
+    // MODERN talks (SINC / BUZZ / SHARK FIN shapes, a fixed high click, its own cables), HEAVY folds, stacks and
+    // patches cables upwards. BODY always reaches BASE (the pitch check + the DONK knob need it).
+    setP ("algorithm", 0.0f);
+    setP ("routing", (float) rollRouting (style));
+    setP ("rt_layout", 0.0f);                                         // the blocks: the card / tidy layout for that routing
+    setP ("tame", 1.0f);
+    if ((style == 2 && ch (0.25f)) || (style == 1 && ch (0.08f))) setP ("tame", 0.0f);   // untamed: harsher, louder edges
+    for (int op = 0; op < donk::kOps; ++op)
+    {
+        const auto pf = opPrefix (op);
+        setP (pf + "shape", 0.0f); setP (pf + "fold", 0.0f); setP (pf + "fixed", 0.0f); setP (pf + "hz", 440.0f);
+    }
+    if (style == 0)
+    {
+        if (ch (0.06f)) setP ("m1_fold", rr (5.0f, 20.0f));
+    }
+    else if (style == 1)
+    {
+        if (ch (0.1f))  setP ("m3_shape", pk ({ 4, 5 }));                // (BODY / TONE shapes: in their wave picks below)
+        if (ch (0.2f))  { setP ("m3_fixed", 1.0f); setP ("m3_hz", rr (1800.0f, 4200.0f)); }
+        if (ch (0.12f)) setP ("m2_fold", rr (10.0f, 35.0f));
+    }
+    else
+    {
+        if (ch (0.45f)) setP ("m1_fold", rr (10.0f, 45.0f));
+        if (ch (0.25f)) setP ("car_fold", rr (5.0f, 25.0f));
+        if (ch (0.12f)) { setP ("m3_fixed", 1.0f); setP ("m3_hz", rr (900.0f, 3200.0f)); }
     }
 
     struct Pair { float base, body; };
@@ -1014,6 +1134,8 @@ void DonkBassProcessor::rollAdv (int style, int userIdx)
     const int shift = pr.base > 1.5f ? -2 : (pr.base > 0.75f ? -1 : 0);
     setP ("car_ratio", ratioIndex (pr.base));
     setP ("m1_ratio",  ratioIndex (pr.body));
+    if (weird > 0.0f && ch (0.35f * weird))                               // WEIRDNESS: any BODY ratio up to 8 (the pitch check
+        setP ("m1_ratio", (float) rng.nextInt ((int) ratioIndex (8.0f) + 1));   // still keeps it in tune or rolls again)
     {
         const int target = juce::jlimit (0, 6, userIdx + shift);
         setP ("octave", (float) target);
@@ -1036,8 +1158,8 @@ void DonkBassProcessor::rollAdv (int style, int userIdx)
     if (style == 0)                                                       // ---------------- CLASSIC (81FM only)
     {
         setP ("car_wave", ch (0.6f) ? 0.0f : 1.0f);
-        setP ("m1_wave",  pk ({ 1, 1, 1, 0, 2, 3, 4, 5, 6, 7 }));
-        setP ("m2_wave",  pk ({ 1, 0, 2 }));
+        pickWave (1, { 0, 1, 2, 3, 4, 5, 6, 7 }, {});                     // 81FM only, each equally likely
+        pickWave (2, { 0, 1, 2 }, {});
         setP ("m3_wave",  0.0f);
         setP ("car_fb",   0.0f);
         setP ("m1_fb",    ch (0.7f) ? 0.0f : rr (5.0f, 20.0f));
@@ -1054,8 +1176,8 @@ void DonkBassProcessor::rollAdv (int style, int userIdx)
     else if (style == 1)                                                  // ---------------- MODERN (future house)
     {
         setP ("car_wave",  pk ({ 0, 0, 1, 10, 20 }));
-        setP ("m1_wave",   pk ({ 25, 26, 18, 8, 13, 17, 19, 20, 21, 22, 1, 9, 10, 12 }));
-        setP ("m2_wave",   pk ({ 0, 1, 8, 10, 12, 20, 21, 22, 17, 25 }));
+        pickWave (1, { 25, 26, 18, 8, 13, 17, 19, 20, 21, 22, 1, 9, 10, 12 }, { 4, 6, 7, 9, 10, 11, 12, 13, 14 });
+        pickWave (2, { 0, 1, 8, 10, 12, 20, 21, 22, 17, 25 }, { 1, 4, 8, 9, 10, 11, 12, 13, 14 });
         setP ("m3_wave",   0.0f);                                         // click: a sine with feedback = a clean snap
         setP ("car_fb",    ch (0.75f) ? 0.0f : rr (5.0f, 20.0f));
         setP ("m1_fb",     ch (0.5f) ? 0.0f : rr (5.0f, 35.0f));
@@ -1075,8 +1197,8 @@ void DonkBassProcessor::rollAdv (int style, int userIdx)
     else                                                                  // ---------------- HEAVY (strange + distorted)
     {
         setP ("car_wave",  pk ({ 0, 0, 1, 2, 23 }));
-        setP ("m1_wave",   pk ({ 24, 16, 23, 19, 11, 12, 28, 3, 5, 13 }));
-        setP ("m2_wave",   pk ({ 11, 12, 16, 24, 1, 23 }));
+        pickWave (1, { 24, 16, 23, 19, 11, 12, 28, 3, 5, 13 }, { 2, 3, 8, 9, 10, 11, 12, 13, 14 });
+        pickWave (2, { 11, 12, 16, 24, 1, 23 }, { 2, 6, 7, 8, 9, 10, 11, 12, 13, 14 });
         setP ("m3_wave",   pk ({ 0, 14, 29 }));
         setP ("car_fb",    ch (0.5f) ? 0.0f : rr (5.0f, 30.0f));
         setP ("m1_fb",     rr (30.0f, 75.0f));
@@ -1096,10 +1218,55 @@ void DonkBassProcessor::rollAdv (int style, int userIdx)
     }
 }
 
+int DonkBassProcessor::rollRouting (int style)
+{
+    // NEW DONK's ROUTING: 0 = the classic stack (ALGORITHM 0 + the rolled CLICK / TONE routes), else cables.
+    // CLASSIC: sometimes TX81Z ALG 1-3. MODERN / HEAVY: card algorithms or their own cables, HEAVY also upwards
+    // (BODY > TONE, BODY > CLICK, TONE > CLICK). Never a loop; BODY always into BASE.
+    if (weird > 0.0f && style < 2 && ch (0.5f * weird)) style = 2;        // WEIRDNESS: HEAVY's wilder cables (upwards too)
+    const float cables = style == 0 ? 0.25f : (style == 1 ? 0.5f : 0.6f);
+    if (! ch (cables)) return 0;
+    if (style == 0 || ch (0.45f))
+    {
+        const int alg = style == 0 ? (int) pk ({ 0, 1, 2 }) : (int) pk ({ 0, 1, 2, 3, 4 });   // ALG 1-5 keep BODY > BASE
+        return donk::kTxAlg[alg];
+    }
+    int m = donk::kRtOn | donk::kRtBodyBase;
+    struct Cand { int src, dst; float p; };
+    const float up = style == 2 ? 0.3f : 0.15f;
+    const Cand cand[] = { { 3, 1, 0.55f }, { 3, 0, 0.45f }, { 3, 2, 0.3f }, { 2, 1, 0.6f }, { 2, 0, 0.35f },
+                          { 1, 2, up }, { 1, 3, up * 0.7f }, { 2, 3, up },
+                          { 2, 4, style == 1 ? 0.08f : 0.04f } };
+    constexpr int nCand = 9;
+    static_assert (sizeof (cand) / sizeof (cand[0]) == nCand);
+    int order[nCand];
+    for (int i = 0; i < nCand; ++i) order[i] = i;
+    for (int i = nCand - 1; i > 0; --i) std::swap (order[i], order[rng.nextInt (i + 1)]);
+    for (int i : order)
+    {
+        const auto& c = cand[i];
+        if (ch (c.p) && donk::rtCanAdd (m, c.src, c.dst)) m |= donk::rtBit (c.src, c.dst);
+    }
+    for (int o = 2; o <= 3; ++o)                                         // TONE and CLICK always hit something
+    {
+        bool any = false;
+        for (int t = 0; t <= 4; ++t) if (t != o && (m & donk::rtBit (o, t))) any = true;
+        if (! any) m |= donk::rtBit (o, rtCanAdd1 (m, o));
+    }
+    return m;
+}
+
+int DonkBassProcessor::rtCanAdd1 (int m, int o)
+{
+    // a target for op o that makes no loop: BODY if possible, else BASE
+    return donk::rtCanAdd (m, o, 1) ? 1 : 0;
+}
+
 void DonkBassProcessor::rollEasyMore (int style)
 {
     // EASY knobs (DONK, TONE, CLICK, DECAY, LENGTH, BOING) + MORE (pitch time, filter). Always rolled by NEW DONK.
     const bool metalNow = isMetalNow();
+    bool fltBp = false;
     for (auto* id : { "lfo_tone", "lfo_vib", "lfo_cut", "noise_level", "noise_colour", "noise_follow" }) setP (id, 0.0f);
     // UNISON (= WIDE on EASY): as often as GRIT is non-zero in that style. CLASSIC never (a mono 81FM donk),
     // MODERN ~60 % (BODY feedback or DRIVE), HEAVY always (DRIVE is always on there). Width: a random WIDE value.
@@ -1153,6 +1320,7 @@ void DonkBassProcessor::rollEasyMore (int style)
             setP ("flt_res", rr (10.0f, 45.0f));
             setP ("flt_env", rr (40.0f, 80.0f));
             setP ("flt_dec", rr (120.0f, 400.0f));
+            if (ch (0.15f)) { fltBp = true; setP ("flt_cut", rr (250.0f, 700.0f)); setP ("flt_res", rr (20.0f, 50.0f)); }   // BAND-PASS sweep low down: honky talk
         }
         if (ch (0.7f))                                                    // movement: a tempo-synced LFO on TONE (+ filter)
         {
@@ -1172,6 +1340,20 @@ void DonkBassProcessor::rollEasyMore (int style)
         setP ("pitch_amt", ch (0.5f) ? 0.0f : (ch (0.8f) ? rr (3.0f, 14.0f) : rr (-8.0f, -3.0f)));
         setP ("pitch_time", rr (20.0f, 120.0f));
     }
+    // 2026-12: FILTER MODE + the BOING curve, sparingly. MODERN sometimes talks (VOWEL), any style may bend the drop.
+    setP ("flt_mode", 0.0f); setP ("pitch_curve", 0.0f); setP ("pitch_bounce", 0.0f);
+    if (fltBp) setP ("flt_mode", 2.0f);
+    if (style == 1 && ch (0.2f))
+    {
+        setP ("flt_mode", 4.0f);                                        // VOWEL: CUTOFF = which vowel, the filter env sweeps it
+        setP ("flt_cut", rr (250.0f, 1500.0f)); setP ("flt_res", rr (30.0f, 70.0f));
+        setP ("flt_env", rr (20.0f, 60.0f));    setP ("flt_dec", rr (80.0f, 300.0f));
+    }
+    if (style != 0 && getP ("pitch_amt") != 0.0f)
+    {
+        if (ch (0.35f)) setP ("pitch_curve", rr (-60.0f, 60.0f));
+        if (ch (0.25f)) setP ("pitch_bounce", rr (20.0f, 70.0f));
+    }
 }
 
 void DonkBassProcessor::rollFx (int style)
@@ -1185,12 +1367,13 @@ void DonkBassProcessor::rollFx (int style)
                           setP ("eq_midhz", rr (600.0f, 1500.0f)); setP ("eq_mid", rr (-2.0f, 2.0f)); setP ("eq_high", rr (-3.0f, 0.0f)); }
         if (ch (0.25f)) { on ("comp_on"); setP ("comp_thr", rr (-18.0f, -10.0f)); setP ("comp_ratio", rr (2.0f, 3.0f));
                           setP ("comp_atk", rr (10.0f, 25.0f)); setP ("comp_rel", rr (100.0f, 200.0f)); setP ("comp_mix", rr (60.0f, 100.0f)); }
-        if (ch (0.15f)) { on ("rv_on"); setP ("rv_mode", 0.0f); setP ("reverb", rr (8.0f, 15.0f)); setP ("rv_size", rr (20.0f, 45.0f));
+        if (ch (0.15f)) { on ("rv_on"); setP ("rv_mode", ch (0.3f) ? 3.0f : 0.0f); setP ("reverb", rr (8.0f, 15.0f)); setP ("rv_size", rr (20.0f, 45.0f));
                           setP ("rv_decay", rr (0.3f, 0.7f)); setP ("rv_damp", rr (50.0f, 70.0f)); setP ("rv_pre", rr (5.0f, 15.0f));
                           setP ("rv_lowcut", rr (150.0f, 300.0f)); }
         if (ch (0.1f))  { on ("clip_on"); setP ("clip", rr (5.0f, 20.0f)); }
         rollExtraFx (0.08f);
-        chainFromGenerated (false);
+        rollNewFx (style);
+        chainFromGenerated (ch (0.15f));
     }
     else if (style == 1)                                                  // MODERN: lush chorus, OTT, width, space
     {
@@ -1202,22 +1385,23 @@ void DonkBassProcessor::rollFx (int style)
         if (ch (0.6f))  { on ("tr_on"); setP ("tr_attack", rr (20.0f, 60.0f)); setP ("tr_sustain", rr (-20.0f, 10.0f)); }   // punch back
         if (ch (0.4f))  { on ("eq_on"); setP ("eq_lowcut", rr (25.0f, 45.0f)); setP ("eq_low", rr (-1.0f, 2.0f));
                           setP ("eq_midhz", rr (400.0f, 900.0f)); setP ("eq_mid", rr (-5.0f, -1.0f)); setP ("eq_high", rr (0.0f, 3.0f)); }
-        if (ch (0.25f)) { on ("drv_on"); setP ("drv_type", pk ({ 0, 1 })); setP ("drv_amt", rr (10.0f, 30.0f));
+        if (ch (0.25f)) { on ("drv_on"); setP ("drv_type", pk ({ 0, 1, 8 })); setP ("drv_amt", rr (10.0f, 30.0f));
                           setP ("drv_tone", rr (60.0f, 95.0f)); setP ("drv_mix", rr (60.0f, 100.0f)); }
-        if (ch (0.25f)) { on ("dly_on"); setP ("dly_mode", ch (0.7f) ? 1.0f : 0.0f); setP ("dly_div", pk ({ 2, 3, 4, 5, 7 }));
+        if (ch (0.25f)) { on ("dly_on"); setP ("dly_mode", ch (0.6f) ? 1.0f : pk ({ 0, 3, 4 })); setP ("dly_div", pk ({ 1, 2, 3, 4, 5, 6, 7 }));
                           setP ("dly_fb", rr (10.0f, 25.0f)); setP ("dly_tone", rr (30.0f, 70.0f)); setP ("dly_mix", rr (8.0f, 18.0f));
                           setP ("dly_duck", rr (50.0f, 85.0f)); }
-        if (ch (0.4f))  { on ("rv_on"); setP ("rv_mode", pk ({ 1, 1, 2, 0 })); setP ("reverb", rr (10.0f, 25.0f));
+        if (ch (0.4f))  { on ("rv_on"); setP ("rv_mode", pk ({ 1, 1, 2, 0, 3, 4 })); setP ("reverb", rr (10.0f, 25.0f));
                           setP ("rv_size", rr (25.0f, 70.0f)); setP ("rv_decay", rr (0.6f, 2.5f)); setP ("rv_damp", rr (30.0f, 65.0f));
                           setP ("rv_pre", rr (5.0f, 30.0f)); setP ("rv_lowcut", rr (150.0f, 400.0f));
                           setP ("rv_duck", ch (0.6f) ? rr (30.0f, 70.0f) : 0.0f); }
         if (ch (0.2f))  { on ("clip_on"); setP ("clip", rr (10.0f, 25.0f)); }
         rollExtraFx (0.15f);
-        chainFromGenerated (false);
+        rollNewFx (style);
+        chainFromGenerated (ch (0.3f));
     }
     else                                                                  // HEAVY: MODERN's space + distortion first
     {
-        on ("drv_on");  setP ("drv_type", ch (0.15f) ? 6.0f : pk ({ 1, 2, 2, 3, 3, 4, 5, 5 }));   // always; DESTROY 15%
+        on ("drv_on");  setP ("drv_type", ch (0.15f) ? 6.0f : pk ({ 1, 2, 3, 4, 5, 7, 8, 9 }));   // always; DESTROY 15%
         setP ("drv_amt", rr (45.0f, 85.0f));  setP ("drv_tone", rr (45.0f, 90.0f));  setP ("drv_mix", rr (85.0f, 100.0f));
         on ("clip_on");  setP ("clip", rr (15.0f, 55.0f));               // always, at least a bit
         if (ch (0.5f))  { on ("ch_on"); setP ("ch_rate", rr (0.3f, 1.5f)); setP ("ch_depth", rr (40.0f, 80.0f)); setP ("ch_mix", rr (30.0f, 55.0f)); }
@@ -1233,17 +1417,18 @@ void DonkBassProcessor::rollFx (int style)
                           setP ("haas", ch (0.6f) ? 0.0f : rr (10.0f, 30.0f)); setP ("haas_ms", rr (6.0f, 18.0f)); }
         if (ch (0.4f))  { on ("eq_on"); setP ("eq_lowcut", rr (25.0f, 40.0f)); setP ("eq_low", rr (0.0f, 3.0f));
                           setP ("eq_midhz", rr (700.0f, 2500.0f)); setP ("eq_mid", rr (0.0f, 4.0f)); setP ("eq_high", rr (-2.0f, 3.0f)); }
-        if (ch (0.25f)) { on ("dly_on"); setP ("dly_mode", ch (0.7f) ? 1.0f : 0.0f); setP ("dly_div", pk ({ 2, 3, 4, 5, 7 }));
+        if (ch (0.25f)) { on ("dly_on"); setP ("dly_mode", ch (0.6f) ? 1.0f : pk ({ 0, 3, 4 })); setP ("dly_div", pk ({ 1, 2, 3, 4, 5, 6, 7 }));
                           setP ("dly_fb", rr (10.0f, 25.0f)); setP ("dly_tone", rr (30.0f, 70.0f)); setP ("dly_mix", rr (8.0f, 18.0f));
                           setP ("dly_duck", rr (50.0f, 85.0f)); }
-        if (ch (0.4f))  { on ("rv_on"); setP ("rv_mode", pk ({ 1, 1, 2, 0 })); setP ("reverb", rr (10.0f, 25.0f));
+        if (ch (0.4f))  { on ("rv_on"); setP ("rv_mode", pk ({ 1, 1, 2, 0, 3, 4 })); setP ("reverb", rr (10.0f, 25.0f));
                           setP ("rv_size", rr (25.0f, 70.0f)); setP ("rv_decay", rr (0.6f, 2.5f)); setP ("rv_damp", rr (30.0f, 65.0f));
                           setP ("rv_pre", rr (5.0f, 30.0f)); setP ("rv_lowcut", rr (150.0f, 400.0f));
                           setP ("rv_duck", ch (0.6f) ? rr (30.0f, 70.0f) : 0.0f); }
         if (ch (0.3f))  { on ("bc_on"); setP ("bc_bits", rr (6.0f, 12.0f)); setP ("bc_rate", rr (6000.0f, 22000.0f)); setP ("bc_mix", rr (25.0f, 60.0f)); }
         if (ch (0.35f)) { on ("tr_on"); setP ("tr_attack", rr (20.0f, 70.0f)); setP ("tr_sustain", rr (-30.0f, 20.0f)); }
         rollExtraFx (0.1f);
-        chainFromGenerated (false);                                       // default order: DRIVE before the space effects
+        rollNewFx (style);
+        chainFromGenerated (ch (0.4f));                                   // mostly the default order: DRIVE before the space
     }
 }
 
@@ -1259,7 +1444,7 @@ bool DonkBassProcessor::pitchCheck (int userIdx, bool& retry)
     if (hz <= 0.0f || clarity < need) { retry = true; return false; }
     const float octs = std::log2 (hz / expectHz);
     const int k = (int) std::lround (octs);
-    if (std::abs (octs - (float) k) > 0.1f) { retry = true; return false; }
+    if (std::abs (octs - (float) k) > 0.0333f) { retry = true; return false; }   // within ~40 cents of the note (was 120)
     if (k == 0) return true;
     auto* oct = apvts.getParameter ("octave");
     const int fixedIdx = (int) std::lround (oct->convertFrom0to1 (oct->getValue())) - k;
@@ -1285,11 +1470,12 @@ void DonkBassProcessor::finishNewSound (const juce::String& name, bool addToHist
     const float loud = measureLoudnessDb (&pk);
     const bool heavy = easyStyle == 2;                               // HEAVY starts +3 dB louder (and may hit the limiter harder)
     float g = refLoudnessDb + (heavy ? 3.0f : 0.0f) - loud;
-    g = std::min (g, (heavy ? 3.0f : 1.0f) - (pk + makeupDbVal));
+    g = std::min (g, (easyStyle >= 1 ? 3.0f : 1.0f) - (pk + makeupDbVal));   // MODERN's spiky clicks get HEAVY's headroom
     g = juce::jlimit (-24.0f, 24.0f, std::round (g * 10.0f) * 0.1f);
     apvts.state.setProperty ("autoGain", g, &undo);
     currentPresetName = name;
     currentPresetFile = juce::File();
+    markPresetClean();
     snapNext.store (true);
     previewIfStopped();
     if (! addToHistory) { morphedSinceHistory = histPos >= 0; return; }   // MORPH: UNDO can undo it, the arrows skip it
@@ -1300,6 +1486,15 @@ void DonkBassProcessor::finishNewSound (const juce::String& name, bool addToHist
     history.push_back (snap);
     while (history.size() > 21) history.erase (history.begin());
     histPos = (int) history.size() - 1;
+    undo.clearUndoHistory();                                             // UNDO / REDO skip rolls: only your own edits of this donk
+}
+void DonkBassProcessor::historyKeepEdits()
+{
+    // your knob edits on the donk you're leaving: written into its history entry, so < > walk back to it as you left it
+    if (histPos < 0 || histPos >= (int) history.size()) return;
+    auto snap = apvts.copyState();
+    snap.setProperty ("presetName", currentPresetName, nullptr);
+    history[(size_t) histPos] = snap;
 }
 
 void DonkBassProcessor::historySeed()
@@ -1325,7 +1520,7 @@ std::vector<std::pair<juce::String, float>> DonkBassProcessor::lockedValues() co
     static const char* const moreIds[] = { "pitch_amt", "pitch_time", "glide", "legato", "flt_cut", "flt_res", "flt_env", "flt_dec",
                                            "lfo_div", "lfo_tone", "lfo_vib", "lfo_cut", "vel_bright", "key_scale",
                                            "car_fine", "m1_fine", "m2_fine", "m3_fine", "noise_level", "noise_colour", "noise_follow",
-                                           "uni_on", "uni_detune", "uni_spread" };
+                                           "uni_on", "uni_detune", "uni_spread", "flt_mode", "pitch_curve", "pitch_bounce" };
     std::vector<std::pair<juce::String, float>> v;
     if (lockMore) for (auto* id : moreIds) v.push_back ({ id, getP (id) });
     if (lockAdv)  for (auto* id : { "car_d", "m1_d" }) v.push_back ({ id, getP (id) });
@@ -1365,20 +1560,29 @@ void DonkBassProcessor::generateDonk (int style)
     style = juce::jlimit (0, 2, style);
     easyStyle = style;
     if (allLocked()) return;                                             // every page locked: nothing to roll
+    historyKeepEdits();                                                  // the donk you leave stays as you left it (< brings it back)
     undo.beginNewTransaction ("New Donk");
     weird = juce::jlimit (0.0f, 1.0f, getP ("weirdness") * 0.01f);       // WEIRDNESS: wider rolls, for this NEW DONK only
     historySeed();
     const int userIdx = userOctaveIndex();
     const auto kept = lockedValues();                                     // locked pages never change
     for (auto& kv : kept) lockedIds.push_back (kv.first);                 // setP skips them while rolling
-    for (int attempt = 0; attempt < 8; ++attempt)
+    std::vector<float> print;
+    for (int attempt = 0; attempt < 14; ++attempt)                       // (tighter tuning + no near-repeats: more tries)
     {
         if (! lockAdv) rollAdv (style, userIdx);
         rollEasyMore (style);
         restoreLocked (kept);
         bool retry = false;
-        if (pitchCheck (userIdx, retry) || ! retry) break;
+        const bool inTune = pitchCheck (userIdx, retry);
+        if (! inTune && retry) continue;
+        print = rollPrint();
+        if (attempt < 12 && ! (lockAdv && lockEasy) && tooSimilar (print)) continue;  // no near-repeats of the last 10
+        break;
     }
+    if (print.empty()) print = rollPrint();
+    recentPrints.push_back (print);
+    while (recentPrints.size() > 10) recentPrints.erase (recentPrints.begin());
     if (! lockFx)
     {
         rollFx (style);
@@ -1390,6 +1594,54 @@ void DonkBassProcessor::generateDonk (int style)
     weird = 0.0f;                                                        // MORPH & co roll normally
     lockedIds.clear();
     finishNewSound (juce::String ("NEW DONK ") + kStyleNames[style]);
+}
+
+void DonkBassProcessor::pickWave (int op, std::initializer_list<int> waves, std::initializer_list<int> shapes)
+{
+    // one draw over every candidate (WAVE entries and SHAPE entries alike, each once): none has an advantage.
+    // WEIRDNESS: sometimes any wave or shape at all.
+    std::vector<int> c;                                                  // >= 0: a WAVE, < 0: SHAPE -n
+    if (weird > 0.0f && ch (0.5f * weird))
+    {
+        for (int w = 0; w < donk::kNumWaves; ++w) if (! donk::isNoiseWave (w)) c.push_back (w);
+        for (int s = 1; s <= donk::kNumShapes; ++s) c.push_back (-s);
+    }
+    else
+    {
+        for (int w : waves)  if (std::find (c.begin(), c.end(), w) == c.end())  c.push_back (w);
+        for (int s : shapes) if (std::find (c.begin(), c.end(), -s) == c.end()) c.push_back (-s);
+    }
+    if (c.empty()) return;
+    const int v = c[(size_t) rng.nextInt ((int) c.size())];
+    const auto pf = opPrefix (op);
+    if (v >= 0) { setP (pf + "wave", (float) v); setP (pf + "shape", 0.0f); }
+    else        { setP (pf + "wave", 0.0f);      setP (pf + "shape", (float) -v); }   // SHAPE overrides WAVE
+}
+
+std::vector<float> DonkBassProcessor::rollPrint() const
+{
+    // what makes two donks sound alike: waves, shapes, ratios, feedback, decays, routing and the EASY knobs (0..1 each)
+    std::vector<float> v;
+    auto add = [this, &v] (const juce::String& id)
+    {
+        if (auto* prm = apvts.getParameter (id)) v.push_back (prm->getValue());
+    };
+    for (int op = 0; op < donk::kOps; ++op)
+        for (auto* k : { "wave", "shape", "ratio", "fb", "d" }) add (opPrefix (op) + k);
+    for (auto* k : { "routing", "donk", "tone", "click", "pitch_amt" }) add (k);
+    return v;
+}
+
+bool DonkBassProcessor::tooSimilar (const std::vector<float>& a) const
+{
+    for (const auto& b : recentPrints)
+    {
+        if (b.size() != a.size() || a.empty()) continue;
+        float d = 0.0f;
+        for (size_t i = 0; i < a.size(); ++i) d += std::abs (a[i] - b[i]);
+        if (d / (float) a.size() < 0.035f) return true;                    // nearly the same sound as one of the last 10
+    }
+    return false;
 }
 
 void DonkBassProcessor::varyDonk()
@@ -1429,6 +1681,8 @@ void DonkBassProcessor::varyDonk()
         if (isOn ("width_on")) { nudge ("width", 8.0f, 0.0f, 100.0f); }
         if (isOn ("rv_on"))    { nudge ("reverb", 4.0f, 0.0f, 100.0f); scale ("rv_decay", 0.85f, 1.2f, 0.2f, 10.0f); nudge ("rv_size", 6.0f, 0.0f, 100.0f); }
         if (isOn ("clip_on"))  { nudge ("clip", 5.0f, 0.0f, 100.0f); }
+        if (isOn ("shp_on"))   { nudge ("shp_drive", 6.0f, 0.0f, 100.0f); }
+        if (isOn ("comb_on"))  { nudge ("comb_fb", 5.0f, 0.0f, 95.0f); nudge ("comb_damp", 6.0f, 0.0f, 100.0f); }
     }
     lockedIds.clear();
     restoreLocked (kept);
@@ -1466,6 +1720,7 @@ void DonkBassProcessor::stepHistory (int delta)
 {
     if (! canStepHistory (delta)) return;
     if (delta < 0 && morphedSinceHistory) delta = 0;                    // stay on this donk, just drop the MORPH
+    else historyKeepEdits();                                             // walking away keeps your edits of this one
     morphedSinceHistory = false;
     histPos += delta;
     const auto zoom = apvts.state.getProperty ("uiZoom");
@@ -1473,6 +1728,8 @@ void DonkBassProcessor::stepHistory (int delta)
     if (! zoom.isVoid()) apvts.state.setProperty ("uiZoom", zoom, nullptr);   // the window keeps its size
     currentPresetName = apvts.state.getProperty ("presetName", "NEW DONK").toString();
     currentPresetFile = juce::File();
+    markPresetClean();
+    undo.clearUndoHistory();                                             // UNDO only covers edits made on the donk you're on
     snapNext.store (true);
     previewIfStopped();
 }
@@ -1482,7 +1739,7 @@ void DonkBassProcessor::stepHistory (int delta)
 // for the audio thread). One of each module. Removing a module forgets its settings (back to defaults).
 
 const char* const DonkBassProcessor::kFxNames[kNumFx] = { "EQ", "COMP", "DRIVE", "CHORUS", "DELAY", "WIDTH", "REVERB", "BRICKWALL",
-                                                          "PHASER", "FLANGER", "BITCRUSH", "TRANSIENT", "FREQ SHIFT" };
+                                                          "PHASER", "FLANGER", "BITCRUSH", "TRANSIENT", "FREQ SHIFT", "COMB", "SHAPER" };
 
 static const std::vector<const char*>& fxParamIds (int m)
 {
@@ -1493,14 +1750,16 @@ static const std::vector<const char*>& fxParamIds (int m)
         { "drv_on", "drv_amt", "drv_type", "drv_tone", "drv_mix" },
         { "ch_on", "ch_rate", "ch_depth", "ch_mix" },
         { "dly_on", "dly_div", "dly_fb", "dly_tone", "dly_mix", "dly_mode", "dly_duck" },
-        { "width_on", "width", "haas", "haas_ms" },
+        { "width_on", "width", "haas", "haas_ms", "width_lo" },
         { "rv_on", "reverb", "rv_size", "rv_damp", "rv_pre", "rv_mode", "rv_decay", "rv_lowcut", "rv_duck" },
         { "clip_on", "clip" },
         { "ph_on", "ph_rate", "ph_depth", "ph_fb", "ph_mix" },
         { "fl_on", "fl_rate", "fl_depth", "fl_fb", "fl_mix" },
         { "bc_on", "bc_bits", "bc_rate", "bc_mix" },
         { "tr_on", "tr_attack", "tr_sustain" },
-        { "fs_on", "fs_mode", "fs_hz", "fs_mix" } };
+        { "fs_on", "fs_mode", "fs_hz", "fs_mix" },
+        { "comb_on", "comb_tune", "comb_fb", "comb_damp", "comb_mix" },
+        { "shp_on", "shp_type", "shp_drive", "shp_mix" } };
     return ids[juce::jlimit (0, DonkBassProcessor::kNumFx - 1, m)];
 }
 
@@ -1510,7 +1769,7 @@ std::vector<int> DonkBassProcessor::getFxChain() const
 {
     std::vector<int> c;
     const auto packed = fxChainPacked.load();
-    const int n = (int) ((packed >> 56) & 0xF);
+    const int n = (int) ((packed >> 60) & 0xF);
     for (int k = 0; k < n; ++k) c.push_back ((int) ((packed >> (4 * k)) & 0xF));
     return c;
 }
@@ -1592,7 +1851,8 @@ void DonkBassProcessor::syncFxChain()
         packed |= (juce::uint64) m << (4 * n);
         ++n;
     }
-    packed |= (juce::uint64) n << 56;
+    packed |= (juce::uint64) n << 60;                                    // 15 modules x 4 bits, the count on top
+    fx.ensureBuffers (seen[4], seen[6]);                                 // RAM: DELAY / REVERB buffers only once they're used
     fxChainPacked.store (packed);
 }
 
@@ -1608,7 +1868,7 @@ void DonkBassProcessor::deepFry (float fry)
     {
         if (! has (kDrive)) { resetFxModule (kDrive); chain.insert (chain.begin(), kDrive); }
         setP ("drv_on", 1.0f);
-        setP ("drv_type", ch (0.2f + 0.5f * fry) ? 6.0f : pk ({ 2, 3, 4, 5 }));
+        setP ("drv_type", ch (0.1f + 0.2f * fry) ? 6.0f : pk ({ 2, 3, 4, 5, 7, 8, 9 }));   // DESTROY less often, every type in play
         setP ("drv_amt", juce::jmin (100.0f, rr (50.0f, 80.0f) + 20.0f * fry));
         setP ("drv_mix", 100.0f);
     }
@@ -1641,7 +1901,7 @@ void DonkBassProcessor::chainFromGenerated (bool shuffle)
 {
     // after a generator switched modules on / off: the chain = the modules that are on. Modules that are off are
     // forgotten (defaults). BRICKWALL, when on, always goes last (it's the ceiling).
-    static const int defaultOrder[] = { 0, 1, 11, 2, 10, 8, 9, 3, 12, 4, 5, 6 };   // EQ COMP TRANS DRIVE CRUSH PHASER FLANGER CHORUS SHIFT DELAY WIDTH REVERB
+    static const int defaultOrder[] = { 14, 0, 1, 11, 2, 10, 8, 9, 3, 13, 12, 4, 5, 6 };   // SHAPER EQ COMP TRANS DRIVE CRUSH PHASER FLANGER CHORUS COMB SHIFT DELAY WIDTH REVERB
     std::vector<int> c;
     for (int m : defaultOrder)
     {
@@ -1649,8 +1909,16 @@ void DonkBassProcessor::chainFromGenerated (bool shuffle)
         else resetFxModule (m);
     }
     if (shuffle && c.size() > 1)
-        for (int sw = 0, n = 1 + rng.nextInt (3); sw < n; ++sw)
-            std::swap (c[(size_t) rng.nextInt ((int) c.size())], c[(size_t) rng.nextInt ((int) c.size())]);
+    {
+        // a different order, within safe rules: REVERB stays the last space (then BRICKWALL), the rest may swap
+        const auto rv = std::find (c.begin(), c.end(), 6);
+        const bool hasRv = rv != c.end();
+        if (hasRv) c.erase (rv);
+        if (c.size() > 1)
+            for (int sw = 0, n = 1 + rng.nextInt (3); sw < n; ++sw)
+                std::swap (c[(size_t) rng.nextInt ((int) c.size())], c[(size_t) rng.nextInt ((int) c.size())]);
+        if (hasRv) c.push_back (6);
+    }
     if (getP ("clip_on") > 0.5f) c.push_back (7);
     else resetFxModule (7);
     setFxChain (c);
@@ -1658,13 +1926,23 @@ void DonkBassProcessor::chainFromGenerated (bool shuffle)
 
 void DonkBassProcessor::rollExtraFx (float chance)
 {
-    // the five extra effects, purely random, at usable amounts
+    // the five extra effects, purely random, at usable amounts (WEIRDNESS: more of them)
+    chance += 0.25f * weird;
     auto on = [this] (const char* id) { setP (id, 1.0f); };
     if (ch (chance)) { on ("ph_on"); setP ("ph_rate", rr (0.1f, 1.5f)); setP ("ph_depth", rr (40.0f, 90.0f)); setP ("ph_fb", rr (20.0f, 70.0f)); setP ("ph_mix", rr (30.0f, 60.0f)); }
     if (ch (chance)) { on ("fl_on"); setP ("fl_rate", rr (0.1f, 1.0f)); setP ("fl_depth", rr (30.0f, 80.0f)); setP ("fl_fb", rr (20.0f, 70.0f)); setP ("fl_mix", rr (25.0f, 50.0f)); }
     if (ch (chance)) { on ("bc_on"); setP ("bc_bits", rr (5.0f, 12.0f)); setP ("bc_rate", rr (4000.0f, 22000.0f)); setP ("bc_mix", rr (30.0f, 80.0f)); }
     if (ch (chance)) { on ("tr_on"); setP ("tr_attack", rr (10.0f, 70.0f)); setP ("tr_sustain", rr (-40.0f, 30.0f)); }
     if (ch (chance)) { on ("fs_on"); setP ("fs_mode", pk ({ 0, 1, 2 })); setP ("fs_hz", rr (5.0f, 300.0f)); setP ("fs_mix", rr (15.0f, 40.0f)); }
+}
+
+void DonkBassProcessor::rollNewFx (int style)
+{
+    // COMB + SHAPER (2026-12): HEAVY likes the shaper, MODERN rings a comb; CLASSIC almost never
+    const float shp = style == 2 ? 0.4f : (style == 1 ? 0.15f : 0.03f), comb = style == 1 ? 0.2f : (style == 2 ? 0.12f : 0.03f);
+    if (ch (shp))  { setP ("shp_on", 1.0f); setP ("shp_type", pk ({ 0, 0, 1, 2, 3 })); setP ("shp_drive", rr (25.0f, 70.0f)); setP ("shp_mix", rr (60.0f, 100.0f)); }
+    if (ch (comb)) { setP ("comb_on", 1.0f); setP ("comb_tune", pk ({ 0, 12, 19, 24 })); setP ("comb_fb", rr (40.0f, 80.0f));
+                     setP ("comb_damp", rr (20.0f, 60.0f)); setP ("comb_mix", rr (15.0f, 40.0f)); }
 }
 
 int DonkBassProcessor::getUserOctave()
@@ -1681,6 +1959,26 @@ void DonkBassProcessor::setUserOctave (int idx)
     undo.beginNewTransaction ("Octave");
     setP ("octave", (float) real);
     apvts.state.setProperty ("octComp", real - idx, &undo);
+}
+
+void DonkBassProcessor::markPresetClean()
+{
+    // the preset "changed" mark (*): what the sound was when it was loaded / saved / rolled
+    const auto& prms = getParameters();
+    cleanValues.resize ((size_t) prms.size());
+    for (int i = 0; i < prms.size(); ++i) cleanValues[(size_t) i] = prms[i]->getValue();
+    cleanGain = (float) apvts.state.getProperty ("autoGain", 0.0f);
+    cleanChain = apvts.state.getProperty ("fxChain", {}).toString();
+}
+
+bool DonkBassProcessor::presetChanged() const
+{
+    const auto& prms = getParameters();
+    if (cleanValues.size() != (size_t) prms.size()) return false;           // never marked: nothing to compare with
+    for (int i = 0; i < prms.size(); ++i)
+        if (std::abs (prms[i]->getValue() - cleanValues[(size_t) i]) > 1.0e-5f) return true;
+    if (std::abs ((float) apvts.state.getProperty ("autoGain", 0.0f) - cleanGain) > 0.01f) return true;
+    return apvts.state.getProperty ("fxChain", {}).toString() != cleanChain;
 }
 
 void DonkBassProcessor::valueTreePropertyChanged (juce::ValueTree& t, const juce::Identifier& id)
@@ -1713,6 +2011,8 @@ void DonkBassProcessor::getStateInformation (juce::MemoryBlock& destData)
     state.setProperty ("presetName", currentPresetName, nullptr);
     state.setProperty ("presetFile", currentPresetFile.getFullPathName(), nullptr);
     state.setProperty ("easyStyle", easyStyle, nullptr);
+    state.setProperty ("rollCount", rollCount, nullptr);    // project only (older projects: no property, counts from 0)
+    if (uiSerious >= 0) state.setProperty ("uiSerious", uiSerious, nullptr);   // project only, like the zoom
     state.setProperty ("lockFx", lockFx, nullptr);          // project only: presets don't carry these
     state.setProperty ("lockAdv", lockAdv, nullptr);
     state.setProperty ("lockMore", lockMore, nullptr);
@@ -1726,11 +2026,17 @@ void DonkBassProcessor::setStateInformation (const void* data, int sizeInBytes)
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
         {
-            apvts.replaceState (upgradeState (juce::ValueTree::fromXml (*xml)));
+            apvts.replaceState (fillMissingParams (upgradeState (juce::ValueTree::fromXml (*xml))));
             currentPresetName = apvts.state.getProperty ("presetName", "INIT").toString();
+            markPresetClean();
             const auto path = apvts.state.getProperty ("presetFile", {}).toString();
             currentPresetFile = juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
             easyStyle = juce::jlimit (0, 2, (int) apvts.state.getProperty ("easyStyle", 0));
+            rollCount = juce::jlimit (0, 99999, (int) apvts.state.getProperty ("rollCount", 0));
+            apvts.state.removeProperty ("rollCount", nullptr);   // lives in rollCount, not in the state (undo / A-B never touch it)
+            apvts.state.removeProperty ("taste", nullptr);       // (an old experiment: projects that carry it just drop it)
+            uiSerious = apvts.state.hasProperty ("uiSerious") ? ((int) apvts.state.getProperty ("uiSerious") != 0 ? 1 : 0) : -1;
+            apvts.state.removeProperty ("uiSerious", nullptr);
             lockFx  = (bool) apvts.state.getProperty ("lockFx", false);
             lockAdv = (bool) apvts.state.getProperty ("lockAdv", false);
             lockMore = (bool) apvts.state.getProperty ("lockMore", false);

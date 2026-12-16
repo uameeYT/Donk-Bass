@@ -58,17 +58,36 @@ target_sources(DonkBass PRIVATE
     Source/PluginProcessor.h
     Source/PluginProcessor.cpp
     Source/PluginEditor.h
-    Source/PluginEditor.cpp)
+    Source/PluginEditor.cpp
+    # the editor's parts: #included by PluginEditor.cpp (listed here only so the IDE shows them; not compiled alone)
+    Source/Editor_Controls.inc
+    Source/Editor_Widgets.inc
+    Source/Editor_Buttons.inc
+    Source/Editor_Main.inc
+    Source/Editor_Paint.inc
+    Source/Editor_Routing.inc)
+set_source_files_properties(
+    Source/Editor_Controls.inc Source/Editor_Widgets.inc Source/Editor_Buttons.inc
+    Source/Editor_Main.inc Source/Editor_Paint.inc Source/Editor_Routing.inc
+    PROPERTIES HEADER_FILE_ONLY TRUE)
 
 target_compile_definitions(DonkBass PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
-    JUCE_VST3_CAN_REPLACE_VST2=0)
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    # smaller plugin: only WAV is ever written (the drag-out export), no other audio formats
+    JUCE_USE_FLAC=0
+    JUCE_USE_OGGVORBIS=0
+    JUCE_USE_MP3AUDIOFORMAT=0
+    JUCE_USE_LAME_AUDIO_FORMAT=0
+    JUCE_USE_WINDOWS_MEDIA_FORMAT=0)
 
 target_link_libraries(DonkBass
     PRIVATE
         DonkAssets
-        juce::juce_audio_utils
+        juce::juce_audio_processors      # (was juce_audio_utils: no audio devices / keyboard / thumbnails needed)
+        juce::juce_audio_formats         # WAV export
     PUBLIC
         juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags  # link-time optimisation: smaller, slightly faster Release build
         juce::juce_recommended_warning_flags)

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#include <atomic>
 
 // All DSP for DONK BASS lives here (no JUCE dependency, so it can be tested with plain g++).
 //
@@ -28,7 +29,10 @@ namespace donk
 {
     inline constexpr float kPi = 3.14159265358979f, kTwoPi = 6.28318530717959f;
     inline constexpr int   kTable     = 2048;   // samples per wave cycle (+1 guard point)
-    inline constexpr int   kNumWaves  = 30;
+    inline constexpr int   kNumWaves  = 30;     // the WAVE list (never reordered / extended: presets + automation keep working)
+    inline constexpr int   kNumShapes = 14;     // the SHAPE bank: extra tables after the waves (op SHAPE 1..14 overrides WAVE; 9-14 added 2026-12, appended)
+    inline constexpr int   kNumTables = kNumWaves + kNumShapes;
+    inline constexpr int   kNumAlgos  = 6;      // ALGORITHM: 0 = the classic stack (with CLICK / TONE ROUTE), 1..5 other routings
     inline constexpr int   kNumRatios = 64;
     inline constexpr int   kSlots     = 4;      // mono: 1 sounding note + fading ones (fast retriggers never click)
     inline constexpr float kMaxIndex  = 12.566f; // modulation index (radians, 4 pi) at level 99
@@ -71,6 +75,108 @@ namespace donk
     inline constexpr int kWaveGroupStart[9] = { 0, 8, 10, 14, 15, 17, 20, 24, 29 };
     inline const char* const kWaveGroupName[9] = { "81FM", "DONK CUSTOM", "BASIC", "NOISE", "CHIP FM", "PHASE DIST.", "HARMONIC", "CHARACTER", "METAL" };
     inline bool isNoiseWave (int w) { return w == 14 || w == 29; }
+    inline const char* const kShapeNames[kNumShapes] = { "SINE CUBED", "STAIRS 4", "STAIRS 8", "SINC", "THIN PULSE", "SHARK FIN", "BUZZ", "SYNC SAW",
+                                                         "VOX EE", "VOX EH", "HOLLOW SQUARE", "STACK SAW", "BELL", "SYNC SQUARE" };
+    inline const char* const kAlgoNames[kNumAlgos] = { "STACK", "2 INTO 1", "3 INTO 1", "CHAIN", "2 STACKS", "ADDITIVE" };
+
+    // ---- ROUTING (the cable editor). Any operator can feed any other (BASE only receives) or OUT, as long as there's
+    // no loop (each operator's own FEEDBACK is separate). One bit per cable; BASE is always heard.
+    // kRtOn marks "cables in use" (0 = an older preset: ALGORITHM + routes). Bits 10..12 = the "upward" cables (2026-12).
+    enum : int
+    {
+        kRtClickTone = 1 << 0, kRtClickBody = 1 << 1, kRtClickBase = 1 << 2, kRtClickOut = 1 << 3,
+        kRtToneBody  = 1 << 4, kRtToneBase  = 1 << 5, kRtToneOut  = 1 << 6,
+        kRtBodyBase  = 1 << 7, kRtBodyOut   = 1 << 8,
+        kRtOn        = 1 << 9,
+        kRtBodyTone  = 1 << 10, kRtBodyClick = 1 << 11, kRtToneClick = 1 << 12,
+        kRtMax = (1 << 13) - 1
+    };
+    // the cable bit from op src to op dst (dst 4 = OUT), 0 if that cable can't exist
+    inline constexpr int rtBit (int src, int dst) noexcept
+    {
+        if (src == 3) return dst == 2 ? kRtClickTone : dst == 1 ? kRtClickBody : dst == 0 ? kRtClickBase : dst == 4 ? kRtClickOut : 0;
+        if (src == 2) return dst == 1 ? kRtToneBody : dst == 0 ? kRtToneBase : dst == 4 ? kRtToneOut : dst == 3 ? kRtToneClick : 0;
+        if (src == 1) return dst == 0 ? kRtBodyBase : dst == 4 ? kRtBodyOut : dst == 2 ? kRtBodyTone : dst == 3 ? kRtBodyClick : 0;
+        return 0;
+    }
+    // can op a's signal reach op b through the cables? (a == b: true)
+    inline bool rtReaches (int mask, int a, int b) noexcept
+    {
+        if (a == b) return true;
+        int seen = 1 << a, todo = 1 << a;
+        while (todo != 0)
+        {
+            int next = 0;
+            for (int s = 1; s < 4; ++s)
+                if ((todo >> s) & 1)
+                    for (int t = 0; t < 4; ++t)
+                        if (t != s && (mask & rtBit (s, t)) && ! ((seen >> t) & 1)) { seen |= 1 << t; next |= 1 << t; }
+            todo = next;
+        }
+        return (seen >> b) & 1;
+    }
+    // may a cable src > dst be added without making a loop?
+    inline bool rtCanAdd (int mask, int src, int dst) noexcept
+    {
+        if (rtBit (src, dst) == 0) return false;
+        return dst == 4 || ! rtReaches (mask, dst, src);
+    }
+    // the order the modulators run in: every source before what it feeds. With only downward cables this is
+    // CLICK, TONE, BODY (exactly as before, so older sounds render identically).
+    inline void rtOrder (int mask, int out[3]) noexcept
+    {
+        int placed = 0, n = 0;
+        while (n < 3)
+        {
+            int pick = -1;
+            for (int o = 3; o >= 1 && pick < 0; --o)
+            {
+                if ((placed >> o) & 1) continue;
+                bool ready = true;                                       // nothing unplaced feeds o
+                for (int s = 1; s < 4; ++s)
+                    if (s != o && ! ((placed >> s) & 1) && (mask & rtBit (s, o))) ready = false;
+                if (ready) pick = o;
+            }
+            if (pick < 0) for (int o = 3; o >= 1; --o) if (! ((placed >> o) & 1)) { pick = o; break; }   // (a loop: can't happen)
+            placed |= 1 << pick;
+            out[n++] = pick;
+        }
+    }
+    // the eight TX81Z algorithms (op1 = BASE, op2 = BODY, op3 = TONE, op4 = CLICK), as cables
+    inline constexpr int kNumTxAlgs = 8;
+    inline constexpr int kTxAlg[kNumTxAlgs] =
+    {
+        kRtOn | kRtClickTone | kRtToneBody | kRtBodyBase,                                   // 1: 4 > 3 > 2 > 1 (CHAIN)
+        kRtOn | kRtClickBody | kRtToneBody | kRtBodyBase,                                   // 2: (3 + 4) > 2 > 1
+        kRtOn | kRtToneBody  | kRtBodyBase | kRtClickBase,                                  // 3: 3 > 2 > 1, 4 > 1
+        kRtOn | kRtClickTone | kRtToneBase | kRtBodyBase,                                   // 4: 4 > 3 > 1, 2 > 1
+        kRtOn | kRtBodyBase  | kRtClickTone | kRtToneOut,                                   // 5: 2 > 1, 4 > 3
+        kRtOn | kRtClickTone | kRtClickBody | kRtClickBase | kRtToneOut | kRtBodyOut,       // 6: 4 > 1, 2, 3
+        kRtOn | kRtClickTone | kRtToneOut  | kRtBodyOut,                                    // 7: 4 > 3, 2 and 1 heard
+        kRtOn | kRtClickOut  | kRtToneOut  | kRtBodyOut                                     // 8: all four heard
+    };
+    // what an older preset's ALGORITHM + TONE / CLICK route look like as cables (TONE "BODY + BASE" sent half into BASE)
+    inline constexpr int legacyRouting (int alg, int toneRoute, int clickRoute) noexcept
+    {
+        switch (alg)
+        {
+            case 1:  return kRtOn | kRtClickBody | kRtBodyBase | kRtToneBase;
+            case 2:  return kRtOn | kRtBodyBase | kRtToneBase | kRtClickBase;
+            case 3:  return kTxAlg[0];
+            case 4:  return kRtOn | kRtToneBody | kRtBodyOut | kRtClickBase;
+            case 5:  return kRtOn | kRtBodyOut | kRtToneOut | kRtClickOut;
+            default: break;
+        }
+        int m = kRtOn | kRtBodyBase;
+        if (toneRoute == 0 || toneRoute == 2) m |= kRtToneBody;
+        if (toneRoute == 1 || toneRoute == 2) m |= kRtToneBase;
+        if (clickRoute == 0 || clickRoute == 2) m |= kRtClickBody;
+        if (clickRoute == 0 || clickRoute == 1) m |= kRtClickBase;
+        if (clickRoute == 3) m |= kRtClickTone;
+        return m;
+    }
+
+    inline const char* const kFltModeNames[5] = { "LP", "HP", "BP", "NOTCH", "VOWEL" };
 
     // Envelope editor geometry, shared by the parameter ranges and the GUI: a 16 x 8 grid of square cells.
     // Columns 0..10 hold attack + decay, the note-off marker sits on column 10, columns 10..16 hold the release.
@@ -93,7 +199,7 @@ namespace donk
     //==========================================================================================================
     struct WaveBank
     {
-        float t[kNumWaves][kTable + 1];
+        float t[kNumTables][kTable + 1];
 
         WaveBank()
         {
@@ -141,11 +247,13 @@ namespace donk
             removeDc (13);
             removeDc (14);
             buildExtraWaves();
-            for (int w = 15; w < kNumWaves; ++w) removeDc (w);
+            buildShapes();
+            for (int w = 15; w < kNumTables; ++w) removeDc (w);
             for (int w : { 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29 })
                 rotateToZeroCrossing (w);                                      // every wave starts at 0: clean note starts
+            for (int w = kNumWaves; w < kNumTables; ++w) rotateToZeroCrossing (w);
 
-            for (int w = 0; w < kNumWaves; ++w)                                // peak 1.0, guard point
+            for (int w = 0; w < kNumTables; ++w)                               // peak 1.0, guard point
             {
                 float pk = 1.0e-9f;
                 for (int i = 0; i < kTable; ++i) pk = std::max (pk, std::abs (t[w][i]));
@@ -215,6 +323,96 @@ namespace donk
             for (int w : { 15, 16, 27, 28 }) smoothCircular (w, 0.55f, 2);
         }
 
+        // the SHAPE bank (tables kNumWaves.. ): new single cycles that the 30 waves don't cover
+        void buildShapes()
+        {
+            constexpr double tp = 2.0 * 3.14159265358979;
+            const int b = kNumWaves;
+            for (int i = 0; i < kTable; ++i)
+            {
+                const double ph = (double) i / kTable, x = tp * ph, s = std::sin (x);
+                t[b + 0][i] = (float) (s * s * s);                                                    // SINE CUBED: thin, peaky
+                t[b + 1][i] = (float) (std::floor (ph * 4.0) / 3.0 * 2.0 - 1.0);                      // STAIRS 4: stepped ramp
+                t[b + 2][i] = (float) (std::floor (ph * 8.0) / 7.0 * 2.0 - 1.0);                      // STAIRS 8
+                double sinc = 0.0, buzz = 0.0, thin = 0.0;
+                for (int n = 1; n <= 24; ++n)
+                {
+                    const double sig = std::sin (3.14159265358979 * n / 25.0) / (3.14159265358979 * n / 25.0);   // Lanczos
+                    if (n <= 8) sinc += (1.0 - (double) (n - 1) / 8.0) * std::cos (n * x);                // SINC: a soft impulse
+                    if (n <= 16) buzz += std::cos (n * x) * sig;                                          // BUZZ: equal harmonics
+                    thin += std::sin (3.14159265358979 * n * 0.1) / n * std::cos (n * x) * sig;           // THIN PULSE: 10 %
+                }
+                t[b + 3][i] = (float) sinc;
+                t[b + 4][i] = (float) thin;
+                t[b + 6][i] = (float) buzz;
+                const double up = ph < 0.5 ? (1.0 - std::exp (-6.0 * ph * 2.0)) / (1.0 - std::exp (-6.0))      // SHARK FIN: a curved
+                                           : -(1.0 - std::exp (-6.0 * (ph - 0.5) * 2.0)) / (1.0 - std::exp (-6.0));   // rise, a drop
+                t[b + 5][i] = (float) up;
+                const double sp = ph * 2.5 - std::floor (ph * 2.5);                                   // SYNC SAW: hard-synced saw
+                t[b + 7][i] = (float) ((2.0 * sp - 1.0) * (1.0 - ph * 0.6));
+            }
+            for (int w : { b + 1, b + 2, b + 7 }) smoothCircular (w, 0.5f, 2);                     // soften the steps (aliasing)
+
+            // 2026-12 shapes (9-14), appended: the tables above stay exactly as they were
+            auto vox = [&] (int w, const double* fHz, const double* gain, const double* bw)   // vowel formants (~130 Hz note)
+            {
+                for (int i = 0; i < kTable; ++i) t[w][i] = 0.0f;
+                for (int n = 1; n <= 30; ++n)
+                {
+                    const double hz = 130.0 * n;
+                    double amp = 0.15 / n;
+                    for (int k = 0; k < 3; ++k) amp += gain[k] * std::exp (-std::pow ((hz - fHz[k]) / bw[k], 2.0));
+                    for (int i = 0; i < kTable; ++i) t[w][i] += (float) (amp * std::sin (tp * n * (double) i / kTable));
+                }
+            };
+            const double eeF[3] = { 270.0, 2290.0, 3010.0 }, eeG[3] = { 1.0, 0.55, 0.3 }, eeB[3] = { 100.0, 220.0, 260.0 };
+            const double ehF[3] = { 530.0, 1840.0, 2480.0 }, ehG[3] = { 1.0, 0.6, 0.3 },  ehB[3] = { 120.0, 190.0, 250.0 };
+            vox (b + 8, eeF, eeG, eeB);                                                               // VOX EE
+            vox (b + 9, ehF, ehG, ehB);                                                               // VOX EH
+            for (int i = 0; i < kTable; ++i)
+            {
+                const double ph = (double) i / kTable, x = tp * ph;
+                double hollow = 0.0, stack = 0.0, bell = 0.0;
+                for (int n = 1; n <= 31; ++n)
+                {
+                    const double sig = std::sin (3.14159265358979 * n / 32.0) / (3.14159265358979 * n / 32.0);   // Lanczos
+                    if ((n & 1) && n % 3 != 0) hollow += std::sin (n * x) / n * sig;                    // HOLLOW SQUARE: no 3rd / 9th..
+                    // STACK SAW: a saw plus a quieter saw an octave up, half a cycle apart (thick, buzzy)
+                    stack += (std::sin (n * x) / n + ((n % 2 == 0) ? 0.6 * std::sin (n * x + 1.3) / n : 0.0)) * sig;
+                }
+                static constexpr int bellN[6]   = { 1, 2, 3, 5, 7, 11 };                               // BELL: sparse, odd partials
+                static constexpr double bellA[6] = { 1.0, 0.55, 0.42, 0.33, 0.25, 0.18 };
+                for (int k = 0; k < 6; ++k) bell += bellA[k] * std::sin (bellN[k] * x + 0.7 * k);
+                t[b + 10][i] = (float) hollow;
+                t[b + 11][i] = (float) stack;
+                t[b + 12][i] = (float) bell;
+                const double sp = ph * 2.5 - std::floor (ph * 2.5);                                   // SYNC SQUARE: hard-synced square
+                t[b + 13][i] = (float) ((sp < 0.5 ? 1.0 : -1.0) * (1.0 - ph * 0.5));
+            }
+            {   // SYNC SQUARE band-limited: keep its first 32 harmonics (Lanczos-smoothed), drop the hard edges that alias
+                constexpr int H = 32;
+                double re[H + 1] {}, im[H + 1] {};
+                for (int i = 0; i < kTable; ++i)
+                    for (int n = 1; n <= H; ++n)
+                    {
+                        const double x = tp * n * (double) i / kTable;
+                        re[n] += t[b + 13][i] * std::cos (x);
+                        im[n] += t[b + 13][i] * std::sin (x);
+                    }
+                for (int i = 0; i < kTable; ++i)
+                {
+                    double v = 0.0;
+                    for (int n = 1; n <= H; ++n)
+                    {
+                        const double sig = std::sin (3.14159265358979 * n / (H + 1)) / (3.14159265358979 * n / (H + 1));
+                        const double x = tp * n * (double) i / kTable;
+                        v += sig * (re[n] * std::cos (x) + im[n] * std::sin (x));
+                    }
+                    t[b + 13][i] = (float) (v * 2.0 / kTable);
+                }
+            }
+        }
+
         void smoothCircular (int w, float coef, int passes)
         {
             for (int p = 0; p < passes; ++p)
@@ -245,6 +443,7 @@ namespace donk
 
         inline float read (int w, float ph) const noexcept
         {
+            if (! std::isfinite (ph)) ph = 0.0f;                       // safety net: a NaN phase must never index the table
             ph -= std::floor (ph);
             const float fi = ph * (float) kTable;
             int i = (int) fi;
@@ -369,6 +568,14 @@ namespace donk
         int    noiseFollow = 0;                          // NOISE follows the 0 BASE or 1 CLICK envelope
         float  lfoHz = 2.0f, lfoTone = 0.0f, lfoVib = 0.0f, lfoCut = 0.0f;   // LFO (tempo-synced): TONE wobble 0..1,
                                                                              // vibrato in semitones, filter in octaves
+        int    shape[kOps]   { 0, 0, 0, 0 };             // SHAPE: 0 = use WAVE, 1..kNumShapes = a SHAPE bank table
+        float  fold[kOps]    { 0.0f, 0.0f, 0.0f, 0.0f }; // FOLD 0..1: the wave folded back on itself (0 = untouched)
+        bool   fixedHz[kOps] { false, false, false, false };   // FIXED Hz: the operator ignores the key (RATIO menu)
+        float  hz[kOps]      { 440.0f, 440.0f, 440.0f, 440.0f };
+        int    algorithm = 0;                            // ALGORITHM (see kAlgoNames); 0 = the classic stack
+        int    routing = 0;                              // ROUTING cables (see kRt*); 0 = none drawn yet: ALGORITHM + routes above
+        int    fltMode = 0;                              // FILTER: 0 LP, 1 HP, 2 BP, 3 NOTCH, 4 VOWEL
+        float  pitchCurve = 0.0f, pitchBounce = 0.0f;    // BOING curve -1..1 + bounce 0..1; both 0 = the classic drop
         int    uniVoices = 1;                                // UNISON: 1 (off) .. 8 copies of the whole FM voice
         float  uniDetune = 0.0f, uniSpread = 0.0f, uniBlend = 1.0f;   // 0..1: detune (up to +-40 cents), stereo, side voices level
     };
@@ -421,9 +628,12 @@ namespace donk
                 sFb[o].set (kMaxFb * p.fb[o]);
                 sRatio[o].set (kRatios[std::clamp (p.ratio[o], 0, kNumRatios - 1)] * std::exp2 (p.fine[o] / 1200.0f));
                 sSus[o].set (std::clamp (p.env[o].s, 0.0f, 1.0f));
-                pendingWave[o] = std::clamp (p.wave[o], 0, kNumWaves - 1);
+                pendingWave[o] = p.shape[o] > 0 ? kNumWaves + std::clamp (p.shape[o] - 1, 0, kNumShapes - 1)
+                                                : std::clamp (p.wave[o], 0, kNumWaves - 1);
+                sFold[o].set (std::clamp (p.fold[o], 0.0f, 1.0f));
             }
-            const bool fltOn = p.cutoff < 19990.0f || p.reso > 0.001f || std::abs (p.fltEnv) > 0.001f || p.lfoCut > 0.001f;
+            const bool fltOn = p.cutoff < 19990.0f || p.reso > 0.001f || std::abs (p.fltEnv) > 0.001f || p.lfoCut > 0.001f || p.fltMode != 0;
+            if (p.fltMode != fltModeCur) { fltModeCur = p.fltMode; ic1 = ic2 = uic1 = uic2 = 0.0f; for (auto& a : vw) for (auto& b2 : a) b2[0] = b2[1] = 0.0f; }
             sCut.set (std::log2 (std::clamp (p.cutoff, 20.0f, 20000.0f)));
             sReso.set (std::clamp (p.reso, 0.0f, 1.0f));
             sFltEnv.set (std::clamp (p.fltEnv, -1.0f, 1.0f));
@@ -519,6 +729,7 @@ namespace donk
                 dc.x = dc.y = 0.0f;
                 ic1 = ic2 = 0.0f;
                 uic1 = uic2 = 0.0f;
+                for (auto& a : vw) for (auto& b2 : a) b2[0] = b2[1] = 0.0f;
                 for (auto& st : shp) st[0] = st[1] = 0.0f;
                 std::fill (L, L + numSamples, 0.0f);
                 if (R != nullptr) std::fill (R, R + numSamples, 0.0f);
@@ -562,7 +773,8 @@ namespace donk
                 const float idxDonk = sDonk.next(), idxTone = sTone.next(), idxClick = sClick.next();
                 const float subA = sSubA.next(), subB = sSubB.next();
                 float fb[kOps], rt[kOps], sus[kOps];
-                for (int o = 0; o < kOps; ++o) { fb[o] = sFb[o].next(); rt[o] = sRatio[o].next(); sus[o] = sSus[o].next(); }
+                float fd[kOps];
+                for (int o = 0; o < kOps; ++o) { fb[o] = sFb[o].next(); rt[o] = sRatio[o].next(); sus[o] = sSus[o].next(); fd[o] = sFold[o].next(); }
                 const float bend = sBend.next() + 12.0f * sOct.next();
                 lfoPh += prm.lfoHz * invSr;
                 if (lfoPh >= 1.0f) lfoPh -= 1.0f;
@@ -588,6 +800,8 @@ namespace donk
                     const float c = wb.read (curWave[o], ph);
                     float y = xf[o] >= 1.0f ? c : wb.read (prevWave[o], ph) + xf[o] * (c - wb.read (prevWave[o], ph));
                     if (prm.soft[o] > 0.0f) y += prm.soft[o] * (wb.read (0, ph) - y);   // SOFT: rounded towards a sine
+                    if (fd[o] > 0.0005f)                                       // FOLD: the wave folded back on itself
+                        y += std::min (1.0f, fd[o] * 3.0f) * (std::sin (1.5707963f * y * (1.0f + 5.0f * fd[o])) - y);
                     return y;
                 };
                 auto tame = [this] (float x) noexcept                // TAME: at most ~3 pi of modulation, softly
@@ -606,11 +820,29 @@ namespace donk
                         v.logHz += (v.targetLogHz - v.logHz) * glideCoef;
                         if (std::abs (v.targetLogHz - v.logHz) < 1.0e-5f) v.logHz = v.targetLogHz;
                     }
-                    if (v.pitchSemis != 0.0f)
-                    {
-                        v.pitchSemis *= pitchCoef;
-                        if (std::abs (v.pitchSemis) < 1.0e-4f) v.pitchSemis = 0.0f;
+                    if (prm.pitchCurve == 0.0f && prm.pitchBounce == 0.0f)
+                    {   // the classic drop (exactly as before)
+                        if (v.pitchSemis != 0.0f)
+                        {
+                            v.pitchSemis *= pitchCoef;
+                            if (std::abs (v.pitchSemis) < 1.0e-4f) v.pitchSemis = 0.0f;
+                        }
                     }
+                    else if (v.pitchAmt0 != 0.0f && v.pitchT < 4.5f)
+                    {   // BOING curve: CURVE bends the drop (0 = the classic exponential shape), BOUNCE overshoots and wobbles back
+                        v.pitchT += invSr / std::max (0.001f, prm.pitchTime);
+                        const float x = v.pitchT, c = prm.pitchCurve;
+                        const float k = c < 0.0f ? -4.6f + c * 7.4f : -4.6f + c * 8.6f;
+                        float y = 0.0f;
+                        if (x < 1.0f) y = 1.0f - curveShape (x, k);
+                        else
+                        {
+                            const float xb = x - 1.0f;
+                            y = -prm.pitchBounce * 0.35f * std::sin (kTwoPi * xb) * std::exp (-3.0f * xb);
+                        }
+                        v.pitchSemis = v.pitchAmt0 * y;
+                    }
+                    else v.pitchSemis = 0.0f;
                     const float inc = std::exp2 (v.logHz + (v.pitchSemis + bend + vib) / 12.0f) * invSr;
                     const float iDonk = idxDonk * v.modScale, iTone = idxTone * v.modScale * toneLfo, iClick = idxClick * v.modScale;
 
@@ -628,8 +860,19 @@ namespace donk
                     }
                     v.uniLive = nUni;
 
-                    const int tr = prm.toneRoute;
-                    float sM = 0.0f, sS = 0.0f;
+                    const int tr = prm.toneRoute, alg = std::clamp (prm.algorithm, 0, kNumAlgos - 1);
+                    const int rtm = (prm.routing & kRtOn) ? prm.routing : 0;
+                    // per source op: bit t = feeds op t, bit 4 = heard. rtHalf: TONE into BODY and BASE sends half into BASE (as the old TONE ROUTE "BODY + BASE")
+                    int rtTo[kOps] { 0, 0, 0, 0 };
+                    for (int o = 1; o < kOps; ++o)
+                    {
+                        for (int t = 0; t < kOps; ++t) if (t != o && (rtm & rtBit (o, t))) rtTo[o] |= 1 << t;
+                        if (rtm & rtBit (o, 4)) rtTo[o] |= 16;
+                    }
+                    int rtSeq[3] { 3, 2, 1 };
+                    if (rtm & (kRtBodyTone | kRtBodyClick | kRtToneClick)) rtOrder (rtm, rtSeq);
+                    const bool rtHalf = (rtm & kRtToneBody) && (rtm & kRtToneBase);
+                    float sM = 0.0f, sS = 0.0f, xM = 0.0f, xS = 0.0f;
                     for (int u = 0; u < nUni; ++u)
                     {
                         auto& ph = v.ph[(size_t) u];
@@ -637,42 +880,104 @@ namespace donk
                         auto fbIn  = [&] (int o) noexcept { return (fz[o][0] + fz[o][1]) * 0.5f * fb[o]; };
                         auto store = [&] (int o, float out) noexcept { fz[o][1] = fz[o][0]; fz[o][0] = out; };
 
-                        // MOD 3 CLICK
-                        float click = 0.0f;
-                        if (iClick > 0.0f) { const float o3 = op (3, ph[3] + fbIn (3) * inv2Pi); store (3, o3); click = o3 * e[3] * iClick; }
-                        // MOD 2 TONE: modulates MOD 1
-                        float toneMod = 0.0f;
-                        if (iTone > 0.0f)
+                        float o0, extra = 0.0f;                          // extra: other operators heard directly (ALGORITHM 4 / 5)
+                        if (alg == 0 && rtm == 0)
                         {
-                            const float o2 = op (2, ph[2] + (fbIn (2) + (clickToTone ? click : 0.0f)) * inv2Pi);
-                            store (2, o2);
-                            toneMod = o2 * e[2] * iTone;
+                            // MOD 3 CLICK
+                            float click = 0.0f;
+                            if (iClick > 0.0f) { const float o3 = op (3, ph[3] + fbIn (3) * inv2Pi); store (3, o3); click = o3 * e[3] * iClick; }
+                            // MOD 2 TONE: modulates MOD 1
+                            float toneMod = 0.0f;
+                            if (iTone > 0.0f)
+                            {
+                                const float o2 = op (2, ph[2] + (fbIn (2) + (clickToTone ? click : 0.0f)) * inv2Pi);
+                                store (2, o2);
+                                toneMod = o2 * e[2] * iTone;
+                            }
+                            // MOD 1 BODY: modulates BASE. TONE ROUTE: TONE into BODY, BASE or both
+                            float mod = (clickToBase ? click : 0.0f) + (tr == 1 ? toneMod : (tr == 2 ? 0.5f * toneMod : 0.0f));
+                            if (iDonk > 0.0f)
+                            {
+                                const float o1 = op (1, ph[1] + tame (fbIn (1) + (tr != 1 ? toneMod : 0.0f) + (clickToBody ? click : 0.0f)) * inv2Pi);
+                                store (1, o1);
+                                mod += o1 * e[1] * iDonk;
+                            }
+                            // OP BASE
+                            o0 = op (0, ph[0] + tame (mod + fbIn (0)) * inv2Pi);
+                            store (0, o0);
                         }
-                        // MOD 1 BODY: modulates BASE. TONE ROUTE: TONE into BODY, BASE or both
-                        float mod = (clickToBase ? click : 0.0f) + (tr == 1 ? toneMod : (tr == 2 ? 0.5f * toneMod : 0.0f));
-                        if (iDonk > 0.0f)
+                        else
                         {
-                            const float o1 = op (1, ph[1] + tame (fbIn (1) + (tr != 1 ? toneMod : 0.0f) + (clickToBody ? click : 0.0f)) * inv2Pi);
-                            store (1, o1);
-                            mod += o1 * e[1] * iDonk;
+                            auto run = [&] (int o, float modIn) noexcept { const float y = op (o, ph[o] + modIn * inv2Pi); store (o, y); return y; };
+                            float in0 = 0.0f;
+                            if (rtm != 0)                                // ROUTING cables: CLICK, TONE, BODY in turn, each into what it's wired to
+                            {
+                                float in[kOps] { 0.0f, 0.0f, 0.0f, 0.0f };
+                                bool  has[kOps] { false, false, false, false };
+                                const float idx[kOps] { 0.0f, iDonk, iTone, iClick };
+                                for (int k = 0; k < 3; ++k)
+                                {
+                                    const int o = rtSeq[k];
+                                    const int tg = rtTo[o];
+                                    if (tg == 0 || idx[o] <= 0.0f) continue;
+                                    const float y = run (o, has[o] ? tame (fbIn (o) + in[o]) : fbIn (o)) * e[o];
+                                    for (int t = 0; t < kOps; ++t)
+                                        if ((tg >> t) & 1) { in[t] += y * idx[o] * (o == 2 && t == 0 && rtHalf ? 0.5f : 1.0f); has[t] = true; }
+                                    if (tg & 16) extra += y * (idx[o] / kMaxIndex);
+                                }
+                                in0 = in[0];
+                            }
+                            else if (alg == 1)                                // 2 INTO 1: CLICK > BODY, BODY + TONE > BASE
+                            {
+                                const float cm = iClick > 0.0f ? run (3, fbIn (3)) * e[3] * iClick : 0.0f;
+                                const float bm = iDonk > 0.0f ? run (1, tame (fbIn (1) + cm)) * e[1] * iDonk : 0.0f;
+                                const float tm = iTone > 0.0f ? run (2, fbIn (2)) * e[2] * iTone : 0.0f;
+                                in0 = bm + tm;
+                            }
+                            else if (alg == 2)                           // 3 INTO 1: BODY, TONE, CLICK all into BASE
+                            {
+                                if (iDonk > 0.0f)  in0 += run (1, fbIn (1)) * e[1] * iDonk;
+                                if (iTone > 0.0f)  in0 += run (2, fbIn (2)) * e[2] * iTone;
+                                if (iClick > 0.0f) in0 += run (3, fbIn (3)) * e[3] * iClick;
+                            }
+                            else if (alg == 3)                           // CHAIN: CLICK > TONE > BODY > BASE
+                            {
+                                const float cm = iClick > 0.0f ? run (3, fbIn (3)) * e[3] * iClick : 0.0f;
+                                const float tm = iTone > 0.0f ? run (2, tame (fbIn (2) + cm)) * e[2] * iTone : 0.0f;
+                                in0 = iDonk > 0.0f ? run (1, tame (fbIn (1) + tm)) * e[1] * iDonk : 0.0f;
+                            }
+                            else if (alg == 4)                           // 2 STACKS: TONE > BODY (heard), CLICK > BASE
+                            {
+                                const float tm = iTone > 0.0f ? run (2, fbIn (2)) * e[2] * iTone : 0.0f;
+                                if (iDonk > 0.0f) extra += run (1, tame (fbIn (1) + tm)) * e[1] * (iDonk / kMaxIndex);
+                                in0 = iClick > 0.0f ? run (3, fbIn (3)) * e[3] * iClick : 0.0f;
+                            }
+                            else                                         // ADDITIVE: all four heard, no FM between them
+                            {
+                                if (iDonk > 0.0f)  extra += run (1, fbIn (1)) * e[1] * (iDonk / kMaxIndex);
+                                if (iTone > 0.0f)  extra += run (2, fbIn (2)) * e[2] * (iTone / kMaxIndex);
+                                if (iClick > 0.0f) extra += run (3, fbIn (3)) * e[3] * (iClick / kMaxIndex);
+                            }
+                            o0 = op (0, ph[0] + tame (in0 + fbIn (0)) * inv2Pi);
+                            store (0, o0);
                         }
-                        // OP BASE
-                        const float o0 = op (0, ph[0] + tame (mod + fbIn (0)) * inv2Pi);
-                        store (0, o0);
                         const float c = o0 * uGain[u];
                         sM += c;
                         sS += c * uPan[u];
+                        xM += extra * uGain[u];
+                        xS += extra * uGain[u] * uPan[u];
 
                         for (int o = 0; o < kOps; ++o)
                         {
                             // CLICK FIXED: the click keeps one pitch (as if C5 at OCT 0), whatever note / octave / pitch drop
-                            const float stepO = ((o == Mod3 && prm.clickFixed) ? 261.6256f * rt[o] * invSr : inc * rt[o]) * uRate[u];
+                            const float stepO = (prm.fixedHz[o] ? std::clamp (prm.hz[o], 1.0f, 0.45f * sr) * invSr     // FIXED Hz
+                                                 : (o == Mod3 && prm.clickFixed) ? 261.6256f * rt[o] * invSr : inc * rt[o]) * uRate[u];
                             ph[(size_t) o] += stepO;
                             ph[(size_t) o] -= (float) (int) ph[(size_t) o];
                         }
                     }
                     const float eg = e[0] * v.gain * uNorm;
-                    float s = sM * eg, sd = sS * eg;
+                    float s = sM * eg + xM * v.gain * uNorm, sd = sS * eg + xS * v.gain * uNorm;
 
                     // SUB: pure sine under the BASE pitch, follows the BASE volume envelope
                     if (subA > 0.0f || subB > 0.0f)
@@ -699,19 +1004,60 @@ namespace donk
                 if (fmix > 0.0f)
                 {
                     const float fc = std::clamp (std::exp2 (cutLog + fenv * 8.0f * fltEnvVal + prm.lfoCut * lfo), 20.0f, 0.45f * sr);
+                    if (fltModeCur == 4)
+                    {   // VOWEL: three formant band-passes; CUTOFF (+ its envelope / LFO) sweeps oo > oh > ah > eh > ee
+                        static const float F[5][3] = { { 300, 870, 2240 }, { 450, 800, 2830 }, { 730, 1090, 2440 }, { 530, 1840, 2480 }, { 270, 2290, 3010 } };
+                        static const float G[3] = { 1.0f, 0.55f, 0.3f };
+                        const float lg = cutLog + fenv * 8.0f * fltEnvVal + prm.lfoCut * lfo;
+                        const float pos = std::clamp ((lg - 7.23f) / (12.55f - 7.23f), 0.0f, 1.0f) * 4.0f;   // 150 Hz .. 6 kHz
+                        const int vi = std::min (3, (int) pos);
+                        const float vf = pos - (float) vi;
+                        const float kq = 0.45f - 0.38f * reso;                                         // RESONANCE = narrower
+                        float outM = 0.0f, outS = 0.0f;
+                        for (int fI = 0; fI < 3; ++fI)
+                        {
+                            const float hzF = std::min (F[vi][fI] + vf * (F[vi + 1][fI] - F[vi][fI]), 0.45f * sr);
+                            const float g = std::tan (kPi * hzF * invSr);
+                            const float a1 = 1.0f / (1.0f + g * (g + kq)), a2 = g * a1, a3 = g * a2;
+                            auto bp = [&] (float in, float* z) noexcept
+                            {
+                                const float v3 = in - z[1], v1 = a1 * z[0] + a2 * v3, v2 = z[1] + a2 * z[0] + a3 * v3;
+                                z[0] = 2.0f * v1 - z[0]; z[1] = 2.0f * v2 - z[1];
+                                return kq * v1;
+                            };
+                            outM += G[fI] * bp (sum, vw[0][fI]);
+                            if (nUni > 1) outS += G[fI] * bp (side, vw[1][fI]);
+                        }
+                        sum += fmix * (2.2f * outM - sum);
+                        if (nUni > 1) side += fmix * (2.2f * outS - side);
+                    }
+                    else
+                    {
                     const float g = std::tan (kPi * fc * invSr), k = 2.0f - 1.94f * reso;
                     const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+                    // MODE: LP = v2, HP = in - k v1 - v2, BP = k v1, NOTCH = in - k v1
+                    auto pick = [this, k] (float in, float v1, float v2) noexcept
+                    {
+                        switch (fltModeCur)
+                        {
+                            case 1:  return in - k * v1 - v2;
+                            case 2:  return k * v1;
+                            case 3:  return in - k * v1;
+                            default: return v2;
+                        }
+                    };
                     const float v3 = sum - ic2, v1 = a1 * ic1 + a2 * v3, v2 = ic2 + a2 * ic1 + a3 * v3;
                     ic1 = 2.0f * v1 - ic1; ic2 = 2.0f * v2 - ic2;
-                    sum += fmix * (v2 - sum);
+                    sum += fmix * (pick (sum, v1, v2) - sum);
                     if (nUni > 1)                                  // the side gets the same filter, own state
                     {
                         const float w3 = side - uic2, w1 = a1 * uic1 + a2 * w3, w2 = uic2 + a2 * uic1 + a3 * w3;
                         uic1 = 2.0f * w1 - uic1; uic2 = 2.0f * w2 - uic2;
-                        side += fmix * (w2 - side);
+                        side += fmix * (pick (side, w1, w2) - side);
+                    }
                     }
                 }
-                else { ic1 = ic2 = 0.0f; uic1 = uic2 = 0.0f; }
+                else { ic1 = ic2 = 0.0f; uic1 = uic2 = 0.0f; for (auto& a : vw) for (auto& b2 : a) b2[0] = b2[1] = 0.0f; }
 
                 const float out = dc.process (sum * kVoiceGain);
                 if (nUni > 1 && R != nullptr)
@@ -764,7 +1110,7 @@ namespace donk
             bool active = false, killing = false, held = false;
             int note = -1;
             uint32_t age = 0;
-            float logHz = 8.78f, targetLogHz = 8.78f, pitchSemis = 0.0f;
+            float logHz = 8.78f, targetLogHz = 8.78f, pitchSemis = 0.0f, pitchAmt0 = 0.0f, pitchT = 0.0f;   // BOING curve: amount + time (x PITCH TIME)
             float gain = 1.0f, vel = 1.0f, modScale = 1.0f, kill = 1.0f;
             std::array<std::array<float, kOps>, kMaxUni> ph {};   // per unison copy (0 = the centre voice)
             float phSub[2] { 0.0f, 0.0f };
@@ -774,11 +1120,12 @@ namespace donk
         };
         struct Held { int note; float vel; };
 
-        std::array<Smooth*, 27> smooths() noexcept
+        std::array<Smooth*, 31> smooths() noexcept
         {
             return { &sDonk, &sTone, &sClick, &sBend, &sSubA, &sSubB, &sCut, &sReso, &sFltEnv, &sFltMix, &sOct,
                      &sFb[0], &sFb[1], &sFb[2], &sFb[3], &sRatio[0], &sRatio[1], &sRatio[2], &sRatio[3],
-                     &sSus[0], &sSus[1], &sSus[2], &sSus[3], &sOct, &sUniDet, &sUniSpr, &sUniBlend };
+                     &sSus[0], &sSus[1], &sSus[2], &sSus[3], &sOct, &sUniDet, &sUniSpr, &sUniBlend,
+                     &sFold[0], &sFold[1], &sFold[2], &sFold[3] };
         }
 
         static float noteLogHz (int note) noexcept { return std::log2 (440.0f) + ((float) note - 69.0f) / 12.0f; }
@@ -833,6 +1180,7 @@ namespace donk
             v.targetLogHz = noteLogHz (note);                    // ratio 1.00 = the key you play
             v.logHz = fromLogHz > 0.0f ? fromLogHz : v.targetLogHz;
             v.pitchSemis = prm.pitchAmt;
+            v.pitchAmt0 = prm.pitchAmt; v.pitchT = 0.0f;
             v.modScale = modScaleFor (note, vel);
             for (int u = 0; u < kMaxUni; ++u)                    // START PHASE: same attack on every note (all copies)
                 for (int o = 0; o < kOps; ++o) v.ph[(size_t) u][(size_t) o] = prm.phase[o];
@@ -876,6 +1224,9 @@ namespace donk
         uint32_t nzSeed = 0x1234567u;
         Smooth sDonk, sTone, sClick, sBend, sSubA, sSubB, sCut, sReso, sFltEnv, sFltMix, sOct, sFb[kOps], sRatio[kOps], sSus[kOps];
         Smooth sUniDet, sUniSpr, sUniBlend;                // UNISON detune / spread / blend
+        Smooth sFold[kOps];                                // FOLD per operator
+        int fltModeCur = 0;                                // FILTER MODE in use (a change clears the filter state)
+        float vw[2][3][2] {};                              // VOWEL: main / side x 3 formants x SVF state
         float uic1 = 0.0f, uic2 = 0.0f;                  // UNISON side: own filter state
         float shp[2][2] {};                              // UNISON side high-pass (2 x 12 dB at 160 Hz): bass kept mono
         int curWave[kOps] { 0, 0, 0, 0 }, prevWave[kOps] { 0, 0, 0, 0 }, pendingWave[kOps] { 0, 0, 0, 0 };
@@ -899,6 +1250,7 @@ namespace donk
     //              made up again, so it gets LOUDER and harder-clipped. Never over 0 dBFS. Not level-matched.
     //   OUTPUT  -12..+12 dB
     // A stage at 0 is skipped. Everything is smoothed (20 ms) and faded in/out, so turning knobs never clicks.
+    inline constexpr int kNumFxModules = 15;   // ... 12 FREQ SHIFT, 13 COMB, 14 SHAPER
     struct FxParams
     {
         bool  eqOn = false;    float lowCut = 20.0f, lowDb = 0.0f, midHz = 1000.0f, midDb = 0.0f, highDb = 0.0f;
@@ -906,10 +1258,11 @@ namespace donk
         bool  driveOn = false; float drive = 0.5f, driveTone = 1.0f, driveMix = 1.0f; int driveType = 0;
         bool  chorusOn = false; float chRate = 0.8f, chDepth = 0.5f, chMix = 0.5f;
         bool  delayOn = false; float dlySec = 0.25f, dlyFb = 0.35f, dlyTone = 0.6f, dlyMix = 0.3f, dlyDuck = 0.0f;
-        int   dlyMode = 0;                                   // 0 STEREO, 1 PING PONG, 2 MONO
+        int   dlyMode = 0;                                   // 0 STEREO, 1 PING PONG, 2 MONO, 3 SLAPBACK, 4 SMEAR
         float width = 0.0f, haasMix = 0.0f, haasMs = 12.0f;
+        float monoHz = 150.0f;                               // WIDTH: everything below stays mono (60..300 Hz)
         float reverb = 0.0f, size = 0.5f, damp = 0.4f, preMs = 10.0f, verbDecay = 1.5f, verbLowCut = 120.0f;
-        int   verbMode = 1;                                  // 0 ROOM, 1 PLATE, 2 HALL
+        int   verbMode = 1;                                  // 0 ROOM, 1 PLATE, 2 HALL, 3 SPRING, 4 GATED
         float verbDuck = 0.0f;
         float clip = 0.0f, outGain = 1.0f;
         int   compMode = 0;                                  // 0 NORMAL, 1 OTT (3-band upward + downward)
@@ -917,8 +1270,8 @@ namespace donk
         float makeup = 1.0f;                                 // fixed gain so a typical donk peaks around -3 dBFS
         bool  limiter = true;                                // safety limiter at -0.3 dBFS (off only for measuring)
         // the FX chain: only the modules in it run, in this order. Module ids: 0 EQ 1 COMP 2 DRIVE 3 CHORUS 4 DELAY 5 WIDTH
-        // 6 REVERB 7 BRICKWALL 8 PHASER 9 FLANGER 10 BITCRUSH 11 TRANSIENT 12 FREQ SHIFT
-        int   chain[13] {};
+        // 6 REVERB 7 BRICKWALL 8 PHASER 9 FLANGER 10 BITCRUSH 11 TRANSIENT 12 FREQ SHIFT 13 COMB 14 SHAPER
+        int   chain[kNumFxModules] {};
         int   chainLen = 0;
         // OTT (COMP MODE 2): depth = wet amount, time 0..1, up / down 0..1, band gains + out (linear)
         float ottDepth = 1.0f, ottTime = 0.5f, ottUp = 0.5f, ottDown = 0.5f, ottLow = 1.0f, ottMid = 1.0f, ottHigh = 1.0f, ottOut = 1.0f;
@@ -927,6 +1280,8 @@ namespace donk
         bool  bcOn = false; float bcBits = 8.0f, bcRate = 12000.0f, bcMix = 1.0f;                                         // BITCRUSH
         bool  trOn = false; float trAtk = 0.0f, trSus = 0.0f;                                                              // TRANSIENT -1..1
         bool  fsOn = false; int fsMode = 0; float fsHz = 100.0f, fsMix = 0.5f;                                            // FREQ SHIFT
+        bool  combOn = false; float combHz = 110.0f, combTune = 0.0f, combFb = 0.6f, combDamp = 0.3f, combMix = 0.4f;   // COMB (tuned to the note)
+        bool  shpOn = false; int shpType = 0; float shpDrive = 0.4f, shpMix = 1.0f;                                       // SHAPER
     };
 
     // RBJ cookbook biquad (low shelf, bell, high shelf, high-pass)
@@ -1049,6 +1404,7 @@ namespace donk
             else      { b0 = (float) ((1.0 - c) * 0.5 / a0); b1 = (float) ((1.0 - c) / a0); }
             b2 = b0; a1 = (float) (-2.0 * c / a0); a2 = (float) ((1.0 - al) / a0); z1 = z2 = 0.0f;
         }
+        void retune (double sr, double hz, bool high) { const float k1 = z1, k2 = z2; set (sr, hz, high); z1 = k1; z2 = k2; }   // keeps its state
         void reset() { z1 = z2 = 0.0f; }
         inline float process (float x) noexcept { const float y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; }
     };
@@ -1078,7 +1434,8 @@ namespace donk
         }
     };
 
-    // DRIVE types (curves from DONK SATURAT0R): 0 SOFT 1 TUBE 2 DRIVE 3 FOLD 4 DIODE 5 FUZZ.  a = amount 0..1
+    // DRIVE types (curves from DONK SATURAT0R): 0 SOFT 1 TUBE 2 DRIVE 3 FOLD 4 DIODE 5 FUZZ 6 DESTROY
+    // 7 RECTIFY 8 TAPE 9 BITFOLD (2026-12, appended).  a = amount 0..1
     inline float fastTanhFx (float x) noexcept
     {
         x = std::clamp (x, -3.0f, 3.0f);
@@ -1103,6 +1460,14 @@ namespace donk
                        const float t = 0.125f * f + 0.25f;                                              // + a fold on top
                        const float fold = 4.0f * std::abs (t - std::floor (t + 0.5f)) - 1.0f;
                        return (1.0f - 0.35f * a) * hard + 0.35f * a * fold; }
+            case 7:  { const float f = x * (1.0f + 4.0f * a);                                           // RECTIFY: folds the
+                       return fastTanhFx ((1.0f - a) * f + a * 1.6f * std::abs (f)); }                  // bottom up (octave-ish)
+            case 8:  { const float f = x * (1.0f + 3.0f * a);                                           // TAPE: soft, round,
+                       return (1.0f - 0.3f * a) * fastTanhFx (f + 0.08f * a * f * f) + 0.3f * a * f / (1.0f + std::abs (f)); }
+            case 9:  { const float f = x * (1.0f + 3.0f * a); const float t = 0.25f * f + 0.25f;        // BITFOLD: a fold,
+                       const float y = 4.0f * std::abs (t - std::floor (t + 0.5f)) - 1.0f;              // crushed into steps
+                       const float steps = 24.0f - 20.0f * a;
+                       return std::round (y * steps) / steps; }
             default: return x;
         }
     }
@@ -1121,18 +1486,23 @@ namespace donk
     struct Verb
     {
         static constexpr int N = 8, ND = 4;
+        bool linesOn = false;
+        void allocateLines() { for (int i = 0; i < N; ++i) line[i].prepare ((int) (0.45f * sr)); linesOn = true; }
         void prepare (double sampleRate)
         {
             sr = (float) sampleRate;
+            if (linesOn) allocateLines();                               // RAM: only once the REVERB was ever in the chain
             for (int i = 0; i < N; ++i)
             {
-                line[i].prepare ((int) (0.45f * sr));
                 len[i].prepare (sampleRate, 0.25f); len[i].snap (0.05f * sr);
                 lfoPh[i] = (float) i / (float) N;
                 lfoInc[i] = (0.21f + 0.097f * (float) i) / sr;
             }
             for (int k = 0; k < ND; ++k) { diff[k].prepare ((int) (0.04f * sr)); dLen[k].prepare (sampleRate, 0.25f); dLen[k].snap (0.005f * sr); }
             hp.reset();
+            gatePeakFall = std::exp (-1.0f / (0.5f * sr));        // GATED: what counts as a hit, relative to the last ~0.5 s
+            gateAtk = 1.0f - std::exp (-1.0f / (0.002f * sr));
+            gateRel = 1.0f - std::exp (-1.0f / (0.025f * sr));
             curLowCut = -1.0f;                                    // filters are recalculated for this sample rate
             set (1, 0.5f, 1.5f, 0.4f, 120.0f);
             snapNow();
@@ -1149,20 +1519,29 @@ namespace donk
             for (auto& d : diff) d.clear();
             for (auto& f : damp) f.y = 0.0f;
             hp.reset();
+            for (auto& c : chirp) c.z = 0.0f;
+            gateG = gatePeak = gateLast = 0.0f; gateLeft = 0;
         }
         void set (int mode, float size, float decaySec, float dampAmt, float lowCutHz)
         {
             static constexpr float baseMs[N]  = { 31.1f, 37.9f, 43.7f, 49.3f, 56.9f, 63.7f, 71.3f, 79.9f };
             static constexpr float diffMs[ND] = { 4.77f, 3.59f, 12.73f, 9.31f };
-            mode = std::clamp (mode, 0, 2);
+            mode = std::clamp (mode, 0, 4);                         // 0 ROOM 1 PLATE 2 HALL 3 SPRING 4 GATED (3 / 4 added 2026-12)
+            curMode = mode;
             size = std::clamp (size, 0.0f, 1.0f);
-            const float lo[3] = { 0.30f, 0.55f, 1.00f }, hi[3] = { 0.75f, 1.05f, 2.20f };
+            const float lo[5] = { 0.30f, 0.55f, 1.00f, 0.14f, 0.60f }, hi[5] = { 0.75f, 1.05f, 2.20f, 0.34f, 1.15f };
             const float scale = lo[mode] + (hi[mode] - lo[mode]) * size;
-            const float dScale[3] = { 0.6f, 1.0f, 1.45f }, dG[3] = { 0.62f, 0.75f, 0.68f }, modMs[3] = { 0.12f, 0.25f, 0.55f };
-            const float dampMul[3] = { 0.9f, 1.35f, 0.8f };
+            const float dScale[5] = { 0.6f, 1.0f, 1.45f, 0.4f, 1.0f }, dG[5] = { 0.62f, 0.75f, 0.68f, 0.7f, 0.75f };
+            const float modMs[5] = { 0.12f, 0.25f, 0.55f, 1.1f, 0.25f };
+            const float dampMul[5] = { 0.9f, 1.35f, 0.8f, 1.7f, 1.2f };
             diffG = dG[mode];
             modDepth = modMs[mode] * 0.001f * sr;
-            const float t60 = std::max (0.1f, decaySec);
+            float t60 = std::max (0.1f, decaySec);
+            if (mode == 4)                                          // GATED: a big tail, chopped off by the gate
+            {
+                gateHold = (int) (std::clamp (0.12f + 0.25f * decaySec, 0.12f, 0.7f) * sr);
+                t60 = std::max (t60, 2.5f);
+            }
             float g2 = 0.0f;
             for (int i = 0; i < N; ++i)
             {
@@ -1180,6 +1559,13 @@ namespace donk
         inline void process (float in, float& outL, float& outR) noexcept
         {
             float x = hp.process (in);
+            if (curMode == 3)                                             // SPRING: a chain of allpasses smears the highs
+                for (auto& c : chirp)                                     // later than the lows (the "boing" chirp)
+                {
+                    const float y = c.a * x + c.z;
+                    c.z = x - c.a * y;
+                    x = y;
+                }
             for (int k = 0; k < ND; ++k)                                  // input diffusion: a cloud, not echoes
             {
                 const float v = diff[k].read (dLen[k].next() - 1.0f);
@@ -1202,7 +1588,22 @@ namespace donk
                 line[i].push (damp[i].process ((o[i] - h) * g[i]) + xin * inSign[i]);
             outL = norm * (o[0] - o[1] + o[2] - o[3] + o[4] - o[5] + o[6] - o[7]) * 0.5f;
             outR = norm * (o[0] + o[1] - o[2] - o[3] + o[4] + o[5] - o[6] - o[7]) * 0.5f;
+            if (curMode == 4)                                             // GATED: opens on each hit, holds, slams shut
+            {
+                const float a = std::abs (in);
+                gatePeak = std::max (a, gatePeak * gatePeakFall);
+                if (a > 1.0e-4f && a >= 0.5f * gatePeak && a > gateLast * 1.5f) gateLeft = gateHold;   // a new hit
+                gateLast = a;
+                const float target = gateLeft > 0 ? 1.0f : 0.0f;
+                if (gateLeft > 0) --gateLeft;
+                gateG += (target > gateG ? gateAtk : gateRel) * (target - gateG);
+                outL *= gateG; outR *= gateG;
+            }
         }
+        struct ChirpAP { float a = -0.62f, z = 0.0f; };
+        ChirpAP chirp[12];
+        int curMode = 1, gateHold = 9600, gateLeft = 0;
+        float gateG = 0.0f, gatePeak = 0.0f, gateLast = 0.0f, gatePeakFall = 0.9999f, gateAtk = 0.05f, gateRel = 0.004f;
 
         float sr = 48000.0f, diffG = 0.7f, modDepth = 0.0f, norm = 1.0f, curLowCut = -1.0f;
         DelayLine line[N], diff[ND];
@@ -1224,14 +1625,19 @@ namespace donk
             sHaasT.prepare (sampleRate, 0.15f);
             preBuf.assign ((size_t) (0.12f * sr) + 4, 0.0f);
             preW = 0;
-            for (auto& b : xLow)  b.set (sampleRate, 150.0, false);
-            for (auto& b : xHigh) b.set (sampleRate, 150.0, true);
+            for (auto& b : xLow)  b.set (sampleRate, (double) monoHzNow, false);
+            for (auto& b : xHigh) b.set (sampleRate, (double) monoHzNow, true);
             sideHilbert.prepare();
             hilbert.prepare();
             stHilbert.prepare();
             haasHilbert.prepare();
             haasLine.prepare ((int) (0.035f * sr));
+            // RAM: the big DELAY / REVERB buffers exist only once that module has been in the chain (ensureBuffers)
+            bool wantDly = dlyReady.load (std::memory_order_relaxed), wantVerb = verbReady.load (std::memory_order_relaxed);
+            for (int k = 0; k < std::clamp (prm.chainLen, 0, kNumFxModules); ++k) { wantDly |= prm.chain[k] == 4; wantVerb |= prm.chain[k] == 6; }
+            verb.linesOn = wantVerb;
             verb.prepare (sampleRate);
+            verbReady.store (wantVerb, std::memory_order_release);
             verb.set (prm.verbMode, prm.size, prm.verbDecay, prm.damp, prm.verbLowCut);   // your settings, right away
             verb.snapNow();
             widthMatch.prepare (sampleRate);
@@ -1247,7 +1653,14 @@ namespace donk
             driveCur = driveOld = 0; driveFade = 0; driveFadeLen = std::max (1, (int) (0.02f * sr));
             for (auto& c : chorusLine) c.prepare ((int) (0.05f * sr));
             chorusPh = 0.0f;
-            for (auto& d : dly) d.prepare ((int) (2.2f * sr));
+            if (wantDly) for (auto& d : dly) d.prepare ((int) (2.2f * sr));
+            else         for (auto& d : dly) d.buf.clear();
+            dlyReady.store (wantDly, std::memory_order_release);
+            {
+                const float apMs[4] = { 11.3f, 17.9f, 13.1f, 19.7f };
+                for (int k = 0; k < 4; ++k) smearAp[k].prepare ((int) (apMs[k] * 0.001f * sr), 0.6f);
+                smearPh = 0.0f;
+            }
             for (auto& h : dlyHp) h.prepare (sampleRate, 120.0f);
             dlyFbL = dlyFbR = 0.0f; duckEnv = 0.0f; dlyModeCur = 0; verbDuckEnv = 0.0f;
             duckAtk = std::exp (-1.0f / (0.005f * sr)); duckRel = std::exp (-1.0f / (0.25f * sr));
@@ -1257,6 +1670,10 @@ namespace donk
             orderGain = 1.0f; orderState = 0; orderStep = 1.0f / (0.01f * sr);
             for (auto& c : flLine) c.prepare ((int) (0.02f * sr));
             for (auto& h : fsHilbert) h.prepare();
+            for (auto& c : combLine) c.prepare ((int) (0.05f * sr));
+            combZ[0] = combZ[1] = 0.0f; combPer = combPerTarget = 0.01f * sr;
+            shpLm.prepare (sampleRate);
+            for (auto& dc : shpDc) dc.prepare (sampleRate);
             clearNewModules (true);
             for (int c = 0; c < 2; ++c)
                 for (int st = 0; st < 2; ++st)
@@ -1284,7 +1701,7 @@ namespace donk
             sDriveOn.set (p.driveOn ? 1.0f : 0.0f);
             sDrive.set (std::clamp (p.drive, 0.0f, 1.0f)); sDriveMix.set (p.driveMix);
             sDriveTone.set (2000.0f * std::exp2 (std::clamp (p.driveTone, 0.0f, 1.0f) * 3.32f));   // 2 kHz .. 20 kHz
-            driveType = std::clamp (p.driveType, 0, 6);
+            driveType = std::clamp (p.driveType, 0, 9);
             sChOn.set (p.chorusOn ? 1.0f : 0.0f);
             sChRate.set (p.chRate); sChDepth.set (p.chDepth); sChMix.set (p.chMix);
             sDlyOn.set (p.delayOn ? 1.0f : 0.0f);
@@ -1292,6 +1709,15 @@ namespace donk
             sDuck.set (std::clamp (p.dlyDuck, 0.0f, 1.0f));
             const float toneHz = 1000.0f * std::exp2 (p.dlyTone * 4.0f);     // 1 kHz .. 16 kHz
             dlyLp[0].setHz (sr, toneHz); dlyLp[1].setHz (sr, toneHz);
+            {   // WIDTH's MONO BELOW: move the crossover only when it really changed (glides a bit per block, no zipper)
+                const float mh = std::clamp (p.monoHz, 60.0f, 300.0f);
+                if (std::abs (mh - monoHzNow) > 0.05f)
+                {
+                    monoHzNow += (mh - monoHzNow) * (std::abs (mh - monoHzNow) < 1.0f ? 1.0f : 0.35f);
+                    for (auto& b : xLow)  b.retune (sr, (double) monoHzNow, false);
+                    for (auto& b : xHigh) b.retune (sr, (double) monoHzNow, true);
+                }
+            }
             sWidth.set (p.width); sHaas.set (std::clamp (p.haasMix, 0.0f, 1.0f)); sHaasT.set (std::clamp (p.haasMs, 1.0f, 30.0f) * 0.001f * sr);
             sVerb.set (p.reverb); sVDuck.set (std::clamp (p.verbDuck, 0.0f, 1.0f));
             sPre.set (std::clamp (p.preMs, 0.0f, 100.0f)); sClip.set (p.clip); sOut.set (p.outGain);
@@ -1301,6 +1727,13 @@ namespace donk
             sBcOn.set (p.bcOn ? 1.0f : 0.0f); sBcMix.set (p.bcMix);
             sTrOn.set (p.trOn ? 1.0f : 0.0f);
             sFsOn.set (p.fsOn ? 1.0f : 0.0f);
+            sCombOn.set (p.combOn ? 1.0f : 0.0f); sCombMix.set (std::clamp (p.combMix, 0.0f, 1.0f)); sCombFb.set (std::clamp (p.combFb, 0.0f, 0.95f));
+            {   // COMB: tuned to the note playing (+ TUNE semitones); the period glides, never jumps
+                const float hz = std::clamp (p.combHz * std::exp2 (p.combTune / 12.0f), 20.0f, 4000.0f);
+                combPerTarget = std::min (sr / hz, 0.05f * sr - 4.0f);
+                combDampA = 1.0f - 0.9f * std::clamp (p.combDamp, 0.0f, 1.0f);
+            }
+            sShpOn.set (p.shpOn ? 1.0f : 0.0f); sShpDrive.set (std::clamp (p.shpDrive, 0.0f, 1.0f)); sShpMix.set (std::clamp (p.shpMix, 0.0f, 1.0f));
             trFa = std::exp (-1.0f / (0.0005f * sr)); trFr = std::exp (-1.0f / (0.06f * sr));
             // slow detector lets go much later than the fast one: in the tail it stays above it, so SUSTAIN has a tail to work on
             trSa = std::exp (-1.0f / (0.025f * sr));  trSr = std::exp (-1.0f / (0.3f * sr));
@@ -1338,6 +1771,22 @@ namespace donk
         // exactly like a note rendered from silence (DRAG.wav) - live and WAV get the same punch
         void noteAt (int s) noexcept { if (numHits < (int) hits.size()) hits[(size_t) numHits++] = s; }
 
+        // RAM: make the DELAY / REVERB buffers when that module joins the chain. Message thread (or wherever the chain
+        // is changed), never the audio thread; the audio thread skips the module until its flag says ready.
+        void ensureBuffers (bool wantDelay, bool wantVerb)
+        {
+            if (wantDelay && ! dlyReady.load (std::memory_order_acquire))
+            {
+                for (auto& d : dly) d.prepare ((int) (2.2f * sr));
+                dlyReady.store (true, std::memory_order_release);
+            }
+            if (wantVerb && ! verbReady.load (std::memory_order_acquire))
+            {
+                verb.allocateLines();
+                verbReady.store (true, std::memory_order_release);
+            }
+        }
+
         bool process (float* L, float* R, int n, bool inputHadSound) noexcept
         {
             int hitIdx = 0;
@@ -1346,6 +1795,8 @@ namespace donk
             else if (tail <= 0)
             {
                 for (auto* s : smoothList()) s->snap (s->target);
+                sFxOn.snap (sFxOn.target);                                // (not in the list) else the first note after a
+                                                                          // load / FX toggle faded the FX in over 20 ms
                 if (! idle) { clearState(); idle = true; }               // nothing stale left in any delay line
                 copyChain();                                              // silent: a new chain can switch at once
                 orderGain = 1.0f; orderState = 0;
@@ -1394,7 +1845,9 @@ namespace donk
                         case 9:  doFlanger (l, r); break;
                         case 10: doCrush (l, r); break;
                         case 11: doTransient (l, r); break;
-                        default: doShift (l, r); break;
+                        case 12: doShift (l, r); break;
+                        case 13: doComb (l, r); break;
+                        default: doShaper (l, r); break;
                     }
                 }
                 }
@@ -1423,19 +1876,19 @@ namespace donk
     private:
         bool sameOrder() const noexcept
         {
-            if (chainLen != std::clamp (prm.chainLen, 0, 13)) return false;
+            if (chainLen != std::clamp (prm.chainLen, 0, kNumFxModules)) return false;
             for (int k = 0; k < chainLen; ++k) if (chain[k] != prm.chain[k]) return false;
             return true;
         }
         void copyChain() noexcept
         {
-            chainLen = std::clamp (prm.chainLen, 0, 13);
-            for (int k = 0; k < chainLen; ++k) chain[k] = std::clamp (prm.chain[k], 0, 12);
+            chainLen = std::clamp (prm.chainLen, 0, kNumFxModules);
+            for (int k = 0; k < chainLen; ++k) chain[k] = std::clamp (prm.chain[k], 0, kNumFxModules - 1);
         }
         // modules that join the chain start clean (no stale delay lines / filter states)
         void clearNewModules (bool all) noexcept
         {
-            for (int k = 0; k < std::clamp (prm.chainLen, 0, 13); ++k)
+            for (int k = 0; k < std::clamp (prm.chainLen, 0, kNumFxModules); ++k)
             {
                 const int m = prm.chain[k];
                 bool was = false;
@@ -1453,15 +1906,19 @@ namespace donk
                          for (auto& c : ottMid) for (auto& b : c) b.reset(); for (auto& c : ottHi) for (auto& b : c) b.reset(); break;
                 case 2:  for (auto& dc : driveDc) dc.x = dc.y = 0.0f; driveLp[0].y = driveLp[1].y = 0.0f; destroyHp[0].x1 = destroyHp[0].y1 = destroyHp[1].x1 = destroyHp[1].y1 = 0.0f; break;
                 case 3:  for (auto& c : chorusLine) c.clear(); chorusActive = false; break;
-                case 4:  for (auto& d2 : dly) d2.clear(); dlyFbL = dlyFbR = 0.0f; delayActive = false; break;
+                case 4:  if (dlyReady.load (std::memory_order_acquire)) for (auto& d2 : dly) d2.clear();
+                         dlyFbL = dlyFbR = 0.0f; delayActive = false; break;
                 case 5:  haasLine.clear(); for (auto& b : xLow) b.reset(); for (auto& b : xHigh) b.reset();
                          hilbert.prepare(); sideHilbert.prepare(); stHilbert.prepare(); haasHilbert.prepare(); break;
-                case 6:  verb.clear(); std::fill (preBuf.begin(), preBuf.end(), 0.0f); verbActive = false; break;
+                case 6:  if (verbReady.load (std::memory_order_acquire)) verb.clear();
+                         std::fill (preBuf.begin(), preBuf.end(), 0.0f); verbActive = false; break;
                 case 8:  for (auto& c : phZ) for (auto& z : c) z = 0.0f; phLast[0] = phLast[1] = 0.0f; break;
                 case 9:  for (auto& c : flLine) c.clear(); flLast[0] = flLast[1] = 0.0f; break;
                 case 10: bcHold[0] = bcHold[1] = 0.0f; bcPh = 1.0f; break;
                 case 11: trFast = trSlow = 0.0f; break;
                 case 12: for (auto& h : fsHilbert) h.prepare(); break;
+                case 13: for (auto& c : combLine) c.clear(); combZ[0] = combZ[1] = 0.0f; break;
+                case 14: shpLm.prepare (sr); for (auto& dc : shpDc) dc.x = dc.y = 0.0f; break;
                 default: break;
             }
         }
@@ -1616,6 +2073,7 @@ namespace donk
         // ---- DELAY: STEREO / PING PONG / MONO, filtered feedback, ducking, MIX = true dry / wet
         inline void doDelay (float& l, float& r) noexcept
         {
+            if (! dlyReady.load (std::memory_order_acquire)) return;     // buffers still being made (a few ms after adding)
             const float dOn = sDlyOn.next(), dT = sDlyT.next(), dFb = sDlyFb.next(), dMix = sDlyMix.next(), duck = sDuck.next();
             {
                 const float a = 0.5f * std::abs (l + r);                  // ducking follows what goes in
@@ -1623,8 +2081,13 @@ namespace donk
             }
             if (dOn > 0.0f || delayActive)
             {
-                const int mode = std::clamp (prm.dlyMode, 0, 2);
-                if (! delayActive || mode != dlyModeCur) { for (auto& d : dly) d.clear(); dlyFbL = dlyFbR = 0.0f; delayActive = true; dlyModeCur = mode; }
+                const int mode = std::clamp (prm.dlyMode, 0, 4);
+                if (! delayActive || mode != dlyModeCur)
+                {
+                    for (auto& d : dly) d.clear();
+                    for (auto& a : smearAp) a.clear();
+                    dlyFbL = dlyFbR = 0.0f; delayActive = true; dlyModeCur = mode;
+                }
                 const float mono = 0.5f * (l + r);
                 float el, er;
                 if (mode == 1)                                            // PING PONG: echoes bounce left, right, left...
@@ -1640,6 +2103,28 @@ namespace donk
                     dlyFbL = dlyHp[0].process (dlyLp[0].process (dly[0].read (dT - 1.0f)));
                     dly[0].push (mono * dOn + dlyFbL * dFb);
                     el = er = dlyFbL;
+                }
+                else if (mode == 3)                                       // SLAPBACK: one short echo (rockabilly / dub)
+                {
+                    const float t = std::clamp (dT * 0.5f, 0.04f * sr, 0.13f * sr);
+                    dlyFbL = dlyHp[0].process (dlyLp[0].process (dly[0].read (t - 1.0f)));
+                    dlyFbR = dlyHp[1].process (dlyLp[1].process (dly[1].read (t * 1.04f - 1.0f)));
+                    dly[0].push (l * dOn + dlyFbL * dFb * 0.3f);
+                    dly[1].push (r * dOn + dlyFbR * dFb * 0.3f);
+                    el = dlyFbL; er = dlyFbR;
+                }
+                else if (mode == 4)                                       // SMEAR: wobbling, diffused echoes that blur
+                {                                                         // into a wash (a reverse-ish swell)
+                    smearPh += 0.37f / sr;
+                    if (smearPh >= 1.0f) smearPh -= 1.0f;
+                    const float wob = 0.004f * sr * (1.0f + std::sin (kTwoPi * smearPh));
+                    dlyFbL = dlyHp[0].process (dlyLp[0].process (dly[0].read (dT + wob - 1.0f)));
+                    dlyFbR = dlyHp[1].process (dlyLp[1].process (dly[1].read (dT * 1.06f + (0.008f * sr - wob) - 1.0f)));
+                    const float dl = smearAp[1].process (smearAp[0].process (dlyFbL));
+                    const float dr = smearAp[3].process (smearAp[2].process (dlyFbR));
+                    dly[0].push (l * dOn + dr * dFb);                    // cross-fed: the smear spreads across
+                    dly[1].push (r * dOn + dl * dFb);
+                    el = 0.6f * dlyFbL + 0.4f * dl; er = 0.6f * dlyFbR + 0.4f * dr;
                 }
                 else                                                      // STEREO: left / right slightly apart
                 {
@@ -1698,6 +2183,7 @@ namespace donk
         // ---- REVERB (MIX = true dry / wet, DUCK = the tail steps aside while you play)
         inline void doReverb (float& l, float& r) noexcept
         {
+            if (! verbReady.load (std::memory_order_acquire)) return;    // buffers still being made (a few ms after adding)
             const float vMix = sVerb.next(), preMs = sPre.next(), vDuck = sVDuck.next();
             {
                 const float a = 0.5f * std::abs (l + r);
@@ -1749,16 +2235,17 @@ namespace donk
 
         void clearState() noexcept
         {
-            for (int m = 0; m < 13; ++m) clearModule (m);
+            for (int m = 0; m < kNumFxModules; ++m) clearModule (m);
             duckEnv = 0.0f; verbDuckEnv = 0.0f;
         }
 
-        std::array<Smooth*, 39> smoothList() noexcept
+        std::array<Smooth*, 45> smoothList() noexcept
         {
             return { &sEqOn, &sLowCut, &sLowDb, &sMidHz, &sMidDb, &sHighDb, &sCompOn, &sThr, &sRatio, &sCompMix,
                      &sDriveOn, &sDrive, &sDriveTone, &sDriveMix, &sChOn, &sChRate, &sChDepth, &sChMix,
                      &sDlyOn, &sDlyT, &sDlyFb, &sDlyMix, &sWidth, &sVerb, &sPre, &sClip, &sOut, &sHaas, &sHaasT, &sDuck, &sVDuck,
-                     &sPhOn, &sPhMix, &sFlOn, &sFlMix, &sBcOn, &sBcMix, &sTrOn, &sFsOn };
+                     &sPhOn, &sPhMix, &sFlOn, &sFlMix, &sBcOn, &sBcMix, &sTrOn, &sFsOn,
+                     &sCombOn, &sCombMix, &sCombFb, &sShpOn, &sShpDrive, &sShpMix };
         }
 
         // ---- PHASER: 6 allpass stages per side, swept by an LFO (right side 90 degrees later), feedback
@@ -1855,11 +2342,57 @@ namespace donk
             }
         }
 
+        // ---- COMB: a resonator tuned to the note (+ TUNE): metallic, plucky, 'boingy tube'. DAMP darkens the ring.
+        inline void doComb (float& l, float& r) noexcept
+        {
+            const float on = sCombOn.next(), mix = sCombMix.next(), fb = sCombFb.next();
+            combPer += 0.0015f * (combPerTarget - combPer);
+            if (on <= 0.0f) return;
+            float* io[2] = { &l, &r };
+            for (int c = 0; c < 2; ++c)
+            {
+                const float x = *io[c];
+                const float d = combLine[c].read (combPer - 1.0f);
+                combZ[c] += combDampA * (d - combZ[c]);
+                const float y = x + fb * combZ[c];
+                combLine[c].push (std::clamp (y, -4.0f, 4.0f));
+                *io[c] = x + on * mix * (y * (1.0f - 0.55f * fb) - x);
+            }
+        }
+
+        // ---- SHAPER: TUBE, HARD CLIP, FOLD, RECTIFY; level-matched (louder only by its character), MIX = dry / wet
+        inline void doShaper (float& l, float& r) noexcept
+        {
+            const float on = sShpOn.next(), a = sShpDrive.next(), mix = sShpMix.next();
+            if (on <= 0.0f) return;
+            const float gain = 1.0f + 14.0f * a * a + 2.0f * a;
+            auto shape = [this, gain] (float x) noexcept
+            {
+                const float f = x * gain;
+                switch (prm.shpType)
+                {
+                    case 1:  return std::clamp (f, -1.0f, 1.0f);                                   // HARD CLIP
+                    case 2:  { const float t = 0.25f * f + 0.25f; return 4.0f * std::abs (t - std::floor (t + 0.5f)) - 1.0f; }   // FOLD
+                    case 3:  return fastTanhFx (std::abs (f) * 1.5f) - 0.3f;                       // RECTIFY: octave-up buzz
+                    default: { const float g = f + 0.2f; return 2.0f * g / (1.0f + std::abs (g)) - 0.3333f; }   // TUBE: warm, asymmetric
+                }
+            };
+            const float wl = shpDc[0].process (shape (l)), wr = shpDc[1].process (shape (r));
+            const float g = shpLm.apply (l * l + r * r, wl * wl + wr * wr);
+            l += on * mix * (wl * g - l);
+            r += on * mix * (wr * g - r);
+        }
+
         float sr = 48000.0f;
         int tail = 0;
         bool idle = true;
         FxParams prm;
-        int chain[13] {};
+        Smooth sCombOn, sCombMix, sCombFb, sShpOn, sShpDrive, sShpMix;
+        DelayLine combLine[2];
+        float combZ[2] {}, combPer = 400.0f, combPerTarget = 400.0f, combDampA = 0.7f;
+        LevelMatch shpLm;
+        Dc shpDc[2];
+        int chain[kNumFxModules] {};
         int chainLen = 0;
         float orderGain = 1.0f, orderStep = 0.002f;
         Smooth sPhOn, sPhMix, sFlOn, sFlMix, sBcOn, sBcMix, sTrOn, sFsOn;
@@ -1897,15 +2430,19 @@ namespace donk
         DelayLine chorusLine[2];
         float chorusPh = 0.0f;
         DelayLine dly[2];
+        std::atomic<bool> dlyReady { false }, verbReady { false };     // the big buffers exist (see ensureBuffers)
         OnePoleLP dlyLp[2];
         OnePoleHP dlyHp[2];
         float dlyFbL = 0.0f, dlyFbR = 0.0f, duckEnv = 0.0f, duckAtk = 0.9f, duckRel = 0.999f;
         float verbDuckEnv = 0.0f, vDuckAtk = 0.9f, vDuckRel = 0.999f;
         int dlyModeCur = 0;
+        DelayAllpass smearAp[4];                                        // SMEAR's diffusers (small, always allocated)
+        float smearPh = 0.0f;
         LevelMatch widthMatch;
         std::vector<float> preBuf;
         int preW = 0;
         Biquad xLow[2], xHigh[2];
+        float monoHzNow = 150.0f;                                       // WIDTH's crossover right now
         Hilbert sideHilbert, hilbert, stHilbert;
         Verb verb;
     };

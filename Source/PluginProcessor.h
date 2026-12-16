@@ -64,8 +64,8 @@ public:
     bool lockFx = false, lockAdv = false, lockMore = false, lockEasy = false;   // page locks (padlocks), saved with the project (not with presets)
     bool allLocked() const { return lockFx && lockAdv && lockMore && lockEasy; }
     // FX chain: the modules in it, in order (0 EQ 1 COMP 2 DRIVE 3 CHORUS 4 DELAY 5 WIDTH 6 REVERB 7 BRICKWALL
-    // 8 PHASER 9 FLANGER 10 BITCRUSH 11 TRANSIENT 12 FREQ SHIFT). One of each.
-    static constexpr int kNumFx = 13;
+    // 8 PHASER 9 FLANGER 10 BITCRUSH 11 TRANSIENT 12 FREQ SHIFT 13 COMB 14 SHAPER). One of each.
+    static constexpr int kNumFx = 15;
     static const char* const kFxNames[kNumFx];
     static const char* fxOnId (int module);
     std::vector<int> getFxChain() const;
@@ -76,6 +76,9 @@ public:
     void moveFx (int module, int toSlot);
     int getUserOctave();                                  // OCT as shown on EASY (your octave, without the hidden shift)
     void setUserOctave (int index);
+    int uiSerious = -1;                                   // SERIOUS look: -1 never set in this project (the editor uses the last one used)
+    std::atomic<int> noteSerial { 0 };                    // +1 on every note played (the editor's cable pulse)
+    int rollCount = 0;                                    // ROLLS: how many times NEW DONK rolled in this instance (project only, never in presets)
     int easyStyle = 1;                                    // the lit style on EASY (saved with the song); new instances: MODERN
     static const char* const kStyleNames[3];
     void switchAB (int slot);                             // 0 = A, 1 = B
@@ -90,7 +93,7 @@ public:
     std::atomic<int>   dispStage[donk::kOps];
     std::atomic<float> dispElapsed[donk::kOps], dispValue[donk::kOps], dispScale[donk::kOps];   // dispScale: real / drawn time (SYNC)
     static constexpr int kScopeSize = 4096;
-    float scope[kScopeSize] {};
+    std::atomic<float> scope[kScopeSize] {};                  // audio writes, the scope view reads (relaxed: no torn values)
     std::atomic<int>   scopeWrite { 0 };
     std::atomic<float> scopeHz { 0.0f }, meterL { 0.0f }, meterR { 0.0f };
     std::atomic<int>   uiNoteOn { -1 }, uiNoteOff { -1 };              // PLAY pad
@@ -101,12 +104,12 @@ public:
     int lastPage = 0, lastFx = -1;                                                   // editor page, kept while the editor is closed
 
     static const char* const kDelayDivNames[10];
-    static const char* const kDriveTypeNames[7];
-    static const char* const kDelayModeNames[3];
-    static const char* const kVerbModeNames[3];
+    static const char* const kDriveTypeNames[10];
+    static const char* const kDelayModeNames[5];
+    static const char* const kVerbModeNames[5];
 
 private:
-    struct OpParams { std::atomic<float>* wave, *ratio, *fine, *fb, *a, *d, *s, *r, *ca, *cd, *cr; };
+    struct OpParams { std::atomic<float>* wave, *ratio, *fine, *fb, *a, *d, *s, *r, *ca, *cd, *cr, *shape, *fold, *fixed, *hz; };
     OpParams ops[donk::kOps] {};
     std::atomic<float>* raw (const char* id) { return apvts.getRawParameterValue (id); }
     std::atomic<float>* p_[160] {};                         // everything else, looked up once by index (see .cpp)
@@ -118,8 +121,21 @@ private:
     std::unique_ptr<donk::Synth> offSynth;
     std::unique_ptr<donk::Fx> offFx;
     std::vector<float> offL, offR, offDn;
-    donk::Synth& offlineSynth() { if (offSynth == nullptr) offSynth = std::make_unique<donk::Synth>(); return *offSynth; }
-    donk::Fx& offlineFx()       { if (offFx == nullptr) offFx = std::make_unique<donk::Fx>(); return *offFx; }
+    // RAM: freed 5 s after the last use (a burst of NEW DONKs reuses them; the next roll after a pause rebuilds them,
+    // same settings, same results). Message thread only, like their users.
+    struct OffFreer : juce::Timer
+    {
+        std::function<void()> free;
+        void timerCallback() override { stopTimer(); if (free) free(); }
+    } offFreer;
+    void offlineUsed()
+    {
+        if (! offFreer.free)
+            offFreer.free = [this] { offSynth.reset(); offFx.reset(); offL = {}; offR = {}; offDn = {}; };
+        offFreer.startTimer (5000);
+    }
+    donk::Synth& offlineSynth() { offlineUsed(); if (offSynth == nullptr) offSynth = std::make_unique<donk::Synth>(); return *offSynth; }
+    donk::Fx& offlineFx()       { offlineUsed(); if (offFx == nullptr) offFx = std::make_unique<donk::Fx>(); return *offFx; }
     std::atomic<double> bpm { 120.0 };                     // written by the audio thread, read by NEW DONK / export
     juce::ValueTree abSlots[2];
     int abCurrent = 0;
@@ -127,14 +143,19 @@ private:
     void buildParams (donk::Params&, donk::FxParams&, double tempo);
     float measureLoudnessDb (float* peakDbOut = nullptr);  // silent offline render of C5 through synth + FX
     static juce::ValueTree upgradeState (juce::ValueTree);  // old OCTAVE range -> new
+    juce::ValueTree fillMissingParams (juce::ValueTree) const;   // parameters a preset / song doesn't have: their defaults
+    std::atomic<float> combNoteHz { 110.0f };               // COMB follows the note playing (audio thread)
     float makeupGain = 1.0f, makeupDbVal = 0.0f;           // fixed output makeup: INIT peaks at -1 dBFS
     int previewLeft = -1;                                  // audio thread
     void setP (const juce::String& id, float value);
     float getP (const juce::String& id) const;
     float detectPitchHz (float& clarity);
     void rollAdv (int style, int userOctaveIndex);
+    int  rollRouting (int style);
+    int  rtCanAdd1 (int mask, int op);
     void rollEasyMore (int style);
     void rollFx (int style);
+    void rollNewFx (int style);                           // COMB + SHAPER, sparingly (called by rollFx)
     std::vector<std::pair<juce::String, float>> lockedValues() const;   // locked page values, kept through NEW DONK / MORPH
     void restoreLocked (const std::vector<std::pair<juce::String, float>>&);
     void keepDriveInChain (bool on);
@@ -145,6 +166,15 @@ private:
     int userOctaveIndex();
     void finishNewSound (const juce::String& name, bool addToHistory = true);   // MORPH: false (not in the < > list)
     void historySeed();
+    void historyKeepEdits();
+public:
+    void markPresetClean();                               // the preset "changed" mark: remember the sound as it is now
+    void ensurePresetCleanMark()                          { if (cleanValues.empty()) markPresetClean(); }
+    bool presetChanged() const;                           // anything moved since then (the * after the preset name)
+private:
+    std::vector<float> cleanValues;
+    float cleanGain = 0.0f;
+    juce::String cleanChain;                              // current state -> the current history entry (keeps your edits)
     void previewIfStopped();
     void syncFxChain();
     void resetFxModule (int module);
@@ -165,8 +195,15 @@ private:
     float weird = 0.0f;
     float rr (float lo, float hi)
     {
-        const float c = 0.5f * (lo + hi), h = 0.5f * (hi - lo) * (1.0f + 0.5f * weird);
-        return c - h + rng.nextFloat() * 2.0f * h;
+        const float c = 0.5f * (lo + hi), h = 0.5f * (hi - lo) * (1.0f + 1.0f * weird);   // WEIRDNESS 100 %: twice as wide
+        float v = c - h + rng.nextFloat() * 2.0f * h;
+        // wider, but never across zero: a range that was all positive stays positive (it may feed pow / log / a
+        // division before setP), all negative stays negative
+        if (lo > 0.0f)       v = std::max (v, lo * 0.25f);
+        else if (lo >= 0.0f) v = std::max (v, 0.0f);
+        if (hi < 0.0f)       v = std::min (v, hi * 0.25f);
+        else if (hi <= 0.0f) v = std::min (v, 0.0f);
+        return v;
     }
     bool  ch (float p)
     {
@@ -174,6 +211,10 @@ private:
         return rng.nextFloat() < p;
     }
     float pk (std::initializer_list<int> l) { return (float) *(l.begin() + rng.nextInt ((int) l.size())); }
+    void pickWave (int op, std::initializer_list<int> waves, std::initializer_list<int> shapes);   // every candidate equally likely
+    std::vector<float> rollPrint() const;                 // a fingerprint of the rolled sound (no near-repeats)
+    std::vector<std::vector<float>> recentPrints;         // the last ~10 NEW DONKs
+    bool tooSimilar (const std::vector<float>&) const;
     static float ratioIndex (float r)                     // nearest entry in the classic FM ratio table
     {
         int best = 0;

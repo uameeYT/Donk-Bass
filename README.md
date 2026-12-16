@@ -8,31 +8,85 @@
 
 A free FM synth for hardbass, UK bounce and donk off-beat basses. By **uamee**.
 
-Four operators (BASE + BODY, TONE, CLICK), classic 81FM waves, FL-style envelopes, NEW DONK / MORPH DONK
-sound generation, a full FX rack and one-click DRAG.wav export of the current sound.
+Hit NEW DONK until something slaps, tweak it, drag it into your project as a WAV. That's the idea.
 
-- Format: VST3 instrument (Windows x64)
-- YouTube: https://www.youtube.com/@uamee
+- 4 operators: BASE + BODY, TONE and CLICK, with the classic 81FM waves plus extra shapes
+- Routing editor: patch the operators however you want, or pick one of the 8 classic algorithms
+- NEW DONK / MORPH DONK: random donks in CLASSIC, MODERN or HEAVY style, always tuned and level matched
+- CHORNOBYL DEEP FRYER for when it's not dirty enough
+- FX rack with 15 effects in any order (drive, OTT, chorus, delay, reverb, width, phaser, flanger, crush, comb, shaper...)
+- One-click DRAG.wav export of the current sound
+- SERIOUS mode if you want it to look like a normal plugin
+
+YouTube: https://www.youtube.com/@uamee
+
+## Compatibility
+
+| | Formats | Notes |
+|---|---|---|
+| **Windows** | VST3 | Windows 10 / 11, 64-bit. This is what I use (FL Studio). |
+| **Mac** | VST3, AU | macOS 10.13 or newer, Apple Silicon and Intel. AU works in Logic. |
+| **Linux** | VST3, LV2 | x86_64. Bitwig, Reaper, Ardour etc. |
+
+The Mac and Linux versions are built automatically and I don't have those machines to test on, so if something's off, open an issue.
 
 ## Download
 
-Grab the latest `Donk Bass.vst3` from the **Releases** page, copy it to
-`C:\Program Files\Common Files\VST3\` and rescan plugins in your DAW.
+Get the zip for your system from **[Releases](../../releases)**.
+
+## Install
+
+**Windows**
+
+1. Copy the `Donk Bass.vst3` folder from the zip to `C:\Program Files\Common Files\VST3\`
+2. Rescan plugins in your DAW. In FL Studio: Options > Manage plugins > Find more plugins.
+
+No Visual C++ redistributable needed.
+
+**Mac**
+
+1. Copy the plugins (Finder: Go > Go to Folder... and paste the path):
+   - `Donk Bass.vst3` to `~/Library/Audio/Plug-Ins/VST3/`
+   - `Donk Bass.component` to `~/Library/Audio/Plug-Ins/Components/`
+2. The plugin isn't signed by Apple (it's free, I'm not paying for that), so macOS blocks it at first. Open Terminal and run:
+   ```
+   xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"Donk Bass.vst3"
+   xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/"Donk Bass.component"
+   ```
+3. Restart your DAW and rescan.
+
+**Linux**
+
+```
+mkdir -p ~/.vst3 ~/.lv2
+cp -r "Donk Bass.vst3" ~/.vst3/
+cp -r "Donk Bass.lv2"  ~/.lv2/
+```
+
+Then rescan plugins.
+
+**Updating:** close your DAW and replace the old plugin with the new one. Your presets stay where they are, and old projects and presets sound the same in the new version.
+
+## Presets
+
+Your own presets and the factory ones live here:
+
+- Windows: `%APPDATA%\Donk\Donk Bass\Presets\`
+- Mac: `~/Library/Donk/Donk Bass/Presets/`
+- Linux: `~/.config/Donk/Donk Bass/Presets/`
+
+## What's new
+
+See the [changelog](CHANGELOG.md).
 
 ## Building from source
 
-You need:
+You need CMake 3.22+, a C++17 compiler and JUCE (https://github.com/juce-framework/JUCE).
 
-- Windows with Visual Studio (C++ desktop workload)
-- CMake 3.22 or newer
-- JUCE (https://github.com/juce-framework/JUCE)
+**Windows** (Visual Studio with the C++ desktop workload):
 
-Steps:
-
-1. Put JUCE somewhere and point `JUCE_DIR` in `CMakeLists.txt` at it
-   (or pass `-DJUCE_DIR="C:/path/to/JUCE"` to CMake).
-2. Run `build.bat`. It configures, builds Release and installs the plugin into
-   `C:\Program Files\Common Files\VST3` (it asks for administrator rights for that).
+1. Put JUCE somewhere and point `JUCE_DIR` in `CMakeLists.txt` at it (or pass `-DJUCE_DIR="C:/path/to/JUCE"`).
+2. Run `build.bat`. It builds Release and copies the plugin into `C:\Program Files\Common Files\VST3` (asks for admin rights for that).
 
 Or by hand:
 
@@ -40,6 +94,19 @@ Or by hand:
 cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
+
+If `CMakeLists.txt` changed since your last build, delete the `build` folder first.
+
+**Mac / Linux:**
+
+```
+cmake -S . -B build -DJUCE_DIR=/path/to/JUCE -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+```
+
+On Linux you need the usual JUCE packages (see `.github/workflows/build-all.yml` for the list).
+
+Every push to `main` builds all three platforms in GitHub Actions; publishing a release attaches the zips to it.
 
 ### Factory presets
 
