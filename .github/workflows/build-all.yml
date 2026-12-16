@@ -75,8 +75,8 @@ jobs:
 
   mac:
     name: macOS (universal)
-    # Intel Mac: Apple Silicon runners are often full; still builds universal (arm64 + x86_64)
-    runs-on: macos-15-intel
+    # Apple Silicon runner (the Intel ones stopped picking up jobs); still builds universal (arm64 + x86_64)
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
